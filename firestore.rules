@@ -1,0 +1,77 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Fonctions utilitaires ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // p = données du document projet
+    function isMember(p) {
+      return signedIn() && request.auth.uid in p.memberUids;
+    }
+
+    function isOwner(p) {
+      return isMember(p) && p.members[request.auth.uid] == 'owner';
+    }
+
+    function canEdit(p) {
+      return isMember(p) && p.members[request.auth.uid] in ['owner', 'editor'];
+    }
+
+    function validProject(p) {
+      return p.name is string && p.name.size() > 0 && p.name.size() <= 80
+        && p.description is string && p.description.size() <= 300
+        && p.siteUrl is string && p.siteUrl.size() <= 300
+        && (p.siteUrl == '' || p.siteUrl.matches('https?://.*'));
+    }
+
+    function projectData(pid) {
+      return get(/databases/$(database)/documents/projects/$(pid)).data;
+    }
+
+    // ---------- Utilisateurs ----------
+    // Tout utilisateur connecté peut lire les fiches (pour afficher les noms des membres),
+    // mais chacun ne peut modifier que la sienne.
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // ---------- Projets ----------
+    match /projects/{pid} {
+      allow read: if isMember(resource.data);
+
+      allow create: if signedIn()
+        && validProject(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.memberUids == [request.auth.uid]
+        && request.resource.data.members.keys().hasOnly([request.auth.uid])
+        && request.resource.data.members[request.auth.uid] == 'owner';
+
+      allow update: if
+        // Le propriétaire peut tout modifier (y compris les membres), sauf changer de propriétaire
+        (isOwner(resource.data)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && validProject(request.resource.data))
+        ||
+        // Un éditeur ne peut modifier que les informations générales
+        (canEdit(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['name', 'description', 'siteUrl', 'updatedAt'])
+          && validProject(request.resource.data));
+
+      allow delete: if isOwner(resource.data);
+
+      // ---------- Arborescence du projet (étape 3) ----------
+      match /nodes/{nid} {
+        allow read: if isMember(projectData(pid));
+        allow write: if canEdit(projectData(pid));
+      }
+    }
+
+    // Tout le reste est interdit par défaut.
+  }
+}
