@@ -32,12 +32,53 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/projects/$(pid)).data;
     }
 
+    // Invitation valide (existante, non expirée, et réservée à ma boîte mail si elle l'est)
+    function inviteOk(pid, token) {
+      let inv = get(/databases/$(database)/documents/projects/$(pid)/invites/$(token)).data;
+      return inv.role in ['editor', 'viewer']
+        && (inv.get('expiresAt', null) == null || inv.expiresAt > request.time)
+        && (inv.get('email', null) == null
+            || (request.auth.token.email_verified == true
+                && inv.email == request.auth.token.email.lower()));
+    }
+
+    // Un non-membre s'ajoute au projet grâce à une invitation (écriture groupée avec le document "joins")
+    function joinOk(pid, old, nw) {
+      let uid = request.auth.uid;
+      let tok = getAfter(/databases/$(database)/documents/projects/$(pid)/joins/$(uid)).data.token;
+      let inv = get(/databases/$(database)/documents/projects/$(pid)/invites/$(tok)).data;
+      return signedIn()
+        && !isMember(old)
+        && inviteOk(pid, tok)
+        && nw.members[uid] == inv.role
+        && nw.diff(old).affectedKeys().hasOnly(['members', 'memberUids', 'memberInfo', 'updatedAt'])
+        && nw.members.diff(old.members).affectedKeys().hasOnly([uid])
+        && nw.memberUids.size() == old.memberUids.size() + 1
+        && uid in nw.memberUids
+        && old.memberUids.toSet().difference(nw.memberUids.toSet()).size() == 0
+        && nw.memberInfo.diff(old.get('memberInfo', {})).affectedKeys().hasOnly([uid])
+        && nw.memberInfo[uid].keys().hasOnly(['name', 'email', 'photoURL'])
+        && nw.memberInfo[uid].email == request.auth.token.email
+        && nw.memberInfo[uid].name is string && nw.memberInfo[uid].name.size() <= 100;
+    }
+
+    // Un membre (non propriétaire) se retire lui-même du projet
+    function leaveOk(old, nw) {
+      let uid = request.auth.uid;
+      return nw.diff(old).affectedKeys().hasOnly(['members', 'memberUids', 'memberInfo', 'updatedAt'])
+        && nw.members.diff(old.members).affectedKeys().hasOnly([uid])
+        && !(uid in nw.members.keys())
+        && !(uid in nw.memberUids)
+        && nw.memberUids.size() == old.memberUids.size() - 1
+        && (!('memberInfo' in old)
+            || nw.get('memberInfo', {}).diff(old.memberInfo).affectedKeys().hasOnly([uid]));
+    }
+
     // ---------- Utilisateurs ----------
-    // Tout utilisateur connecté peut lire les fiches (pour afficher les noms des membres),
-    // mais chacun ne peut modifier que la sienne.
+    // Chacun ne voit et ne modifie que sa propre fiche.
+    // (Les noms des membres d'un projet sont copiés dans le projet : champ memberInfo.)
     match /users/{uid} {
-      allow read: if signedIn();
-      allow write: if signedIn() && request.auth.uid == uid;
+      allow read, write: if signedIn() && request.auth.uid == uid;
     }
 
     // ---------- Projets ----------
@@ -49,26 +90,129 @@ service cloud.firestore {
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.memberUids == [request.auth.uid]
         && request.resource.data.members.keys().hasOnly([request.auth.uid])
-        && request.resource.data.members[request.auth.uid] == 'owner';
+        && request.resource.data.members[request.auth.uid] == 'owner'
+        && request.resource.data.get('memberInfo', {}).keys().hasOnly([request.auth.uid]);
 
       allow update: if
-        // Le propriétaire peut tout modifier (y compris les membres), sauf changer de propriétaire
+        // 1. Le propriétaire gère tout (membres compris), sans perdre sa propre place
         (isOwner(resource.data)
           && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.memberUids.hasAll([resource.data.ownerUid])
+          && request.resource.data.members[resource.data.ownerUid] == 'owner'
           && validProject(request.resource.data))
         ||
-        // Un éditeur ne peut modifier que les informations générales
+        // 2. Un éditeur ne modifie que les informations générales
         (canEdit(resource.data)
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['name', 'description', 'siteUrl', 'updatedAt'])
-          && validProject(request.resource.data));
+          && validProject(request.resource.data))
+        ||
+        // 3. Un membre peut quitter le projet
+        (isMember(resource.data) && !isOwner(resource.data)
+          && leaveOk(resource.data, request.resource.data))
+        ||
+        // 4. Une personne invitée rejoint le projet
+        joinOk(pid, resource.data, request.resource.data);
 
       allow delete: if isOwner(resource.data);
 
-      // ---------- Arborescence du projet (étape 3) ----------
+      // ---------- Invitations (le jeton secret est l'identifiant du document) ----------
+      match /invites/{iid} {
+        // On ne peut lire une invitation que si on en connaît le jeton ; seul le propriétaire peut les lister.
+        allow get: if signedIn();
+        allow list: if isOwner(projectData(pid));
+        allow create: if isOwner(projectData(pid))
+          && iid.size() >= 20
+          && request.resource.data.role in ['editor', 'viewer']
+          && (request.resource.data.get('email', null) == null
+              || request.resource.data.email is string)
+          && request.resource.data.createdBy == request.auth.uid;
+        allow delete: if isOwner(projectData(pid));
+      }
+
+      // ---------- Preuve d'invitation présentée au moment de rejoindre ----------
+      match /joins/{uid} {
+        allow create, update: if signedIn()
+          && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['token', 'createdAt'])
+          && inviteOk(pid, request.resource.data.token);
+        allow read, delete: if isOwner(projectData(pid));
+      }
+
+      // ---------- Arborescence : structure (visible de tous les membres) ----------
       match /nodes/{nid} {
+        function validNode(n, p) {
+          return n.type in ['branch', 'link']
+            && n.label is string && n.label.size() > 0 && n.label.size() <= 100
+            && (!('url' in n)
+                || (n.url is string && n.url.size() <= 500
+                    && (n.url == '' || n.url.matches('https?://.*'))))
+            && (n.parentId == null || n.parentId is string)
+            && n.order is number
+            && n.get('restricted', false) is bool
+            && (!n.get('restricted', false)
+                || (n.type == 'link'
+                    && n.get('url', '') == ''
+                    && n.allowedUids is list
+                    && n.allowedUids.size() <= 50
+                    && n.allowedUids.toSet().difference(p.memberUids.toSet()).size() == 0));
+        }
+
         allow read: if isMember(projectData(pid));
-        allow write: if canEdit(projectData(pid));
+
+        allow create: if canEdit(projectData(pid))
+          && validNode(request.resource.data, projectData(pid))
+          && request.resource.data.get('createdBy', '') == request.auth.uid;
+
+        // Un élément restreint n'est modifiable que par son créateur ou le propriétaire
+        // (les autres éditeurs peuvent seulement le déplacer dans l'ordre).
+        allow update: if canEdit(projectData(pid))
+          && validNode(request.resource.data, projectData(pid))
+          && request.resource.data.get('createdBy', '') == resource.data.get('createdBy', '')
+          && ((!resource.data.get('restricted', false) && !request.resource.data.get('restricted', false))
+              || isOwner(projectData(pid))
+              || resource.data.get('createdBy', '') == request.auth.uid
+              || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['order']));
+
+        allow delete: if canEdit(projectData(pid))
+          && (!resource.data.get('restricted', false)
+              || isOwner(projectData(pid))
+              || resource.data.get('createdBy', '') == request.auth.uid);
+      }
+
+      // ---------- Arborescence : URL secrète des liens restreints ----------
+      match /links/{nid} {
+        function validLink(l, p) {
+          return l.url is string && l.url.size() <= 500 && l.url.matches('https?://.*')
+            && l.allowedUids is list && l.allowedUids.size() <= 50
+            && l.allowedUids.toSet().difference(p.memberUids.toSet()).size() == 0
+            && l.createdBy is string;
+        }
+
+        function nodeCreator(projId, nodeId) {
+          return get(/databases/$(database)/documents/projects/$(projId)/nodes/$(nodeId)).data
+                   .get('createdBy', '') == request.auth.uid;
+        }
+
+        // Lisible uniquement par les personnes choisies et le propriétaire du projet
+        allow read: if isMember(projectData(pid))
+          && (isOwner(projectData(pid)) || request.auth.uid in resource.data.allowedUids);
+
+        allow create: if canEdit(projectData(pid))
+          && validLink(request.resource.data, projectData(pid))
+          && request.resource.data.createdBy == request.auth.uid;
+
+        allow update: if canEdit(projectData(pid))
+          && validLink(request.resource.data, projectData(pid))
+          && request.resource.data.createdBy == resource.data.createdBy
+          && (isOwner(projectData(pid))
+              || resource.data.createdBy == request.auth.uid
+              || nodeCreator(pid, nid));
+
+        allow delete: if canEdit(projectData(pid))
+          && (isOwner(projectData(pid))
+              || resource.data.createdBy == request.auth.uid
+              || nodeCreator(pid, nid));
       }
     }
 

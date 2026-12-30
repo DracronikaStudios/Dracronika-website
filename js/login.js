@@ -13,9 +13,16 @@ function showError(message) {
     errorBox.classList.remove("d-none");
 }
 
-// Déjà connecté ? On file directement vers l'espace personnel.
+// Page de retour après connexion (ex. un lien d'invitation). Seuls les chemins
+// relatifs simples "page.html?..." sont acceptés, pour éviter les redirections vers un autre site.
+function nextUrl() {
+    const next = new URLSearchParams(location.search).get("next");
+    return next && /^[A-Za-z0-9_-]+\.html(\?[A-Za-z0-9_=&%.\-]*)?$/.test(next) ? next : "app.html";
+}
+
+// Déjà connecté ? On file directement vers la bonne page.
 onAuthStateChanged(auth, (user) => {
-    if (user) location.replace("app.html");
+    if (user) location.replace(nextUrl());
 });
 
 btn.addEventListener("click", async () => {

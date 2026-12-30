@@ -6,52 +6,64 @@ Bibliothèque de projets partagée (HTML/CSS/JS + Bootstrap 5, Firebase Authenti
 
 - [x] Étape 1 : connexion avec Google
 - [x] Étape 2 : espace personnel (liste, création, suppression de projets)
-- [ ] Étape 3 : page de projet avec arborescence (branches et liens)
-- [ ] Étape 4 : partage (membres, lien d'invitation, révocation)
-- [ ] Étape 5 : finitions (rôles lecture seule, recherche, vue carte mentale)
+- [x] Étape 3 : page de projet avec arborescence (branches et liens)
+- [x] Étape 4a : membres, liens d'invitation, révocation, quitter un projet
+- [x] Étape 4b : liens à accès restreint (cadenas)
+- [ ] Étape 5 : passerelle Discord (site + bot dans un dépôt séparé)
+- [ ] Étape 6 : finitions (recherche, vue carte mentale)
 
 ## Mise en route
 
-### 1. Créer le projet Firebase
-1. Aller sur https://console.firebase.google.com et créer un projet (Analytics inutile).
-2. **Authentication → Méthode de connexion** : activer **Google**.
-3. **Authentication → Paramètres → Domaines autorisés** : ajouter `TON-COMPTE.github.io`
-   (`localhost` est déjà autorisé pour les tests).
-4. **Firestore Database → Créer une base de données** : mode *production*, région européenne (ex. `eur3` ou `europe-west1`).
-5. **Firestore → Règles** : coller le contenu de `firestore.rules`, puis **Publier**.
+Voir les étapes Firebase (projet, Authentication Google, domaines autorisés, Firestore) puis :
 
-### 2. Brancher le site sur Firebase
-1. **Paramètres du projet → Vos applications → Ajouter une application Web** (`</>`).
-2. Copier l'objet `firebaseConfig` fourni et remplacer celui de `js/firebase.js`.
-   (Ces valeurs ne sont pas secrètes : c'est `firestore.rules` qui protège les données.)
+1. **Publier `firestore.rules`** dans Firestore → Règles (à refaire à chaque mise à jour de ce fichier).
+   La console signale les erreurs de syntaxe au moment de publier.
+2. La configuration Firebase reste dans `js/firebase.js` (ne pas l'écraser).
+   `js/firebase-extra.js` contient la même version du SDK (constante `V`) : gardez les deux identiques.
+3. Tester en local : `python -m http.server 8000`, puis http://localhost:8000
+4. Publier sur GitHub Pages.
 
-### 3. Tester en local
-Les modules JavaScript ne fonctionnent pas en ouvrant le fichier directement (`file://`). Lancer un petit serveur :
+## Fonctionnement du partage
 
-```bash
-python -m http.server 8000
-```
+- Le propriétaire crée un lien d'invitation (rôle éditeur ou lecteur, durée, adresse Google éventuellement imposée).
+- La personne ouvre `join.html?p=…&t=…`, se connecte avec Google, puis rejoint le projet.
+- Révoquer un lien l'invalide ; retirer un membre lui coupe l'accès immédiatement.
+- Rôles : propriétaire (tout), éditeur (arbre + infos du projet), lecteur (consultation).
 
-puis ouvrir http://localhost:8000.
+## Liens à accès restreint
 
-### 4. Publier sur GitHub Pages
-Pousser les fichiers dans le dépôt `Dracronika-website` (le logo doit rester dans `ressources/icons/Dracronika logo.png`),
-puis activer GitHub Pages sur la branche principale.
+- À la création ou modification d'un lien, on peut cocher les membres autorisés.
+- L'URL est stockée à part (`links/{id}`), lisible seulement par ces personnes et le propriétaire du projet.
+  Les autres voient le libellé avec un cadenas, jamais l'URL.
+- La liste des personnes autorisées est visible des membres (survol du cadenas).
+- Attention : le site ne change pas les droits chez Google ou ailleurs. Le lien reste ouvert à toute personne
+  qui l'obtiendrait par un autre moyen si le document est en « toute personne disposant du lien ».
+- Ça fonctionne aussi pour les Drive (dossiers ou fichiers) : ce sont des liens comme les autres.
 
 ## Structure
 
 ```
-index.html          Page de connexion
-app.html            Espace personnel (liste des projets)
-css/style.css       Styles complémentaires à Bootstrap
-js/firebase.js      Configuration + exports Firebase
-js/login.js         Connexion Google
-js/dashboard.js     Liste / création / suppression de projets
-firestore.rules     Règles de sécurité Firestore
+index.html            Connexion
+app.html              Espace personnel (liste des projets)
+project.html          Page d'un projet (arbre, membres)
+join.html             Page d'acceptation d'une invitation
+css/style.css         Styles complémentaires à Bootstrap
+js/firebase.js        Configuration + exports Firebase (votre config)
+js/firebase-extra.js  Exports Firestore supplémentaires
+js/tools.js           Utilitaires
+js/login.js           Connexion Google
+js/dashboard.js       Liste / création / suppression de projets
+js/project.js         Arbre, liens restreints
+js/share.js           Membres et invitations
+js/join.js            Rejoindre via une invitation
+firestore.rules       Règles de sécurité Firestore
 ```
 
 ## Modèle de données
 
-- `users/{uid}` : `displayName`, `email`, `photoURL`, `lastLogin`
-- `projects/{pid}` : `name`, `description`, `siteUrl`, `ownerUid`, `members` (`{uid: "owner"|"editor"|"viewer"}`), `memberUids` (liste des uid, pour les requêtes), `createdAt`, `updatedAt`
-- `projects/{pid}/nodes/{nid}` (étape 3) : `parentId`, `type` (`branch`|`link`), `label`, `url`, `order`
+- `users/{uid}` : fiche personnelle (lisible uniquement par son propriétaire)
+- `projects/{pid}` : `name`, `description`, `siteUrl`, `ownerUid`, `members` (`{uid: rôle}`), `memberUids`, `memberInfo` (`{uid: {name, email, photoURL}}`)
+- `projects/{pid}/nodes/{nid}` : `type` (`branch`|`link`), `label`, `url` (liens non restreints), `parentId`, `order`, `restricted`, `allowedUids` (liens restreints), `createdBy`
+- `projects/{pid}/links/{nid}` : `url`, `allowedUids`, `createdBy` (URL secrète des liens restreints)
+- `projects/{pid}/invites/{jeton}` : `role`, `email`, `expiresAt`, `projectName`
+- `projects/{pid}/joins/{uid}` : jeton présenté pour rejoindre (visible du propriétaire)

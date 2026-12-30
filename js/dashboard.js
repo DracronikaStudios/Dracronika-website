@@ -8,11 +8,13 @@ import {
     addDoc,
     setDoc,
     deleteDoc,
+    getDocs,
     onSnapshot,
     query,
     where,
     serverTimestamp,
 } from "./firebase.js";
+import { commitBatches, userInfo } from "./tools.js";
 
 const $ = (id) => document.getElementById(id);
 const projectsEl = $("projects");
@@ -116,6 +118,7 @@ async function start(user) {
                 siteUrl,
                 ownerUid: user.uid,
                 members: { [user.uid]: "owner" },
+                memberInfo: { [user.uid]: userInfo(user) },
                 memberUids: [user.uid],
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
@@ -166,11 +169,8 @@ function render(snap, user) {
         }
 
         const actions = el("div", "mt-auto d-flex gap-2 pt-2");
-        // La page du projet (arborescence) arrive à l'étape 3.
-        const open = el("button", "btn btn-outline-primary btn-sm", "Ouvrir");
-        open.type = "button";
-        open.disabled = true;
-        open.title = "Bientôt : l'arborescence du projet (étape 3)";
+        const open = el("a", "btn btn-outline-primary btn-sm", "Ouvrir");
+        open.href = "project.html?id=" + encodeURIComponent(p.id);
         actions.append(open);
 
         if (role === "owner") {
@@ -179,8 +179,12 @@ function render(snap, user) {
             del.addEventListener("click", async () => {
                 if (!confirm(`Supprimer définitivement le projet « ${p.name} » ?`)) return;
                 try {
-                    // TODO (étape 3) : supprimer aussi les documents de la sous-collection "nodes",
-                    // Firestore ne supprime pas les sous-collections en cascade.
+                    // Firestore ne supprime pas les sous-collections en cascade :
+                    // on supprime d'abord les nœuds de l'arbre, puis le projet.
+                    for (const sub of ["links", "nodes", "invites", "joins"]) {
+                        const snap = await getDocs(collection(db, "projects", p.id, sub));
+                        await commitBatches(snap.docs.map((d) => (batch) => batch.delete(d.ref)));
+                    }
                     await deleteDoc(doc(db, "projects", p.id));
                 } catch (err) {
                     showError("Suppression impossible : " + err.message);

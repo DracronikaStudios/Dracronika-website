@@ -7,15 +7,16 @@ const { initializeApp } = await import(`${CDN}/firebase-app.js`);
 const authLib = await import(`${CDN}/firebase-auth.js`);
 const fsLib = await import(`${CDN}/firebase-firestore.js`);
 
-
-// Configuration Firebase 
+// ⚠️ À remplacer par la config de VOTRE projet Firebase
+// (console Firebase → Paramètres du projet → Vos applications → Application Web).
+// Ces valeurs ne sont pas secrètes : la sécurité repose sur firestore.rules.
 const firebaseConfig = {
-  apiKey: "AIzaSyCH_9erJ5XNrlkcZ0KZFIy3qwyM97Sd9eA",
-  authDomain: "dracronika-studio.firebaseapp.com",
-  projectId: "dracronika-studio",
-  storageBucket: "dracronika-studio.firebasestorage.app",
-  messagingSenderId: "228714644980",
-  appId: "1:228714644980:web:adfcea201c5f4a35ffa5a1"
+    apiKey: "VOTRE_API_KEY",
+    authDomain: "VOTRE_PROJET.firebaseapp.com",
+    projectId: "VOTRE_PROJET",
+    storageBucket: "VOTRE_PROJET.firebasestorage.app",
+    messagingSenderId: "000000000000",
+    appId: "VOTRE_APP_ID",
 };
 
 const app = initializeApp(firebaseConfig);
@@ -36,6 +37,9 @@ export const {
     addDoc,
     setDoc,
     deleteDoc,
+    updateDoc,
+    getDocs,
+    writeBatch,
     onSnapshot,
     query,
     where,
