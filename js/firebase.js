@@ -11,12 +11,12 @@ const fsLib = await import(`${CDN}/firebase-firestore.js`);
 // (console Firebase → Paramètres du projet → Vos applications → Application Web).
 // Ces valeurs ne sont pas secrètes : la sécurité repose sur firestore.rules.
 const firebaseConfig = {
-    apiKey: "VOTRE_API_KEY",
-    authDomain: "VOTRE_PROJET.firebaseapp.com",
-    projectId: "VOTRE_PROJET",
-    storageBucket: "VOTRE_PROJET.firebasestorage.app",
-    messagingSenderId: "000000000000",
-    appId: "VOTRE_APP_ID",
+    apiKey: "AIzaSyCH_9erJ5XNrlkcZ0KZFIy3qwyM97Sd9eA",
+    authDomain: "dracronika-studio.firebaseapp.com",
+    projectId: "dracronika-studio",
+    storageBucket: "dracronika-studio.firebasestorage.app",
+    messagingSenderId: "228714644980",
+    appId: "1:228714644980:web:adfcea201c5f4a35ffa5a1",
 };
 
 const app = initializeApp(firebaseConfig);
