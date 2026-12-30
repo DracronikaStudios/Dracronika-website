@@ -25,7 +25,11 @@ service cloud.firestore {
       return p.name is string && p.name.size() > 0 && p.name.size() <= 80
         && p.description is string && p.description.size() <= 300
         && p.siteUrl is string && p.siteUrl.size() <= 300
-        && (p.siteUrl == '' || p.siteUrl.matches('https?://.*'));
+        && (p.siteUrl == '' || p.siteUrl.matches('https?://.*'))
+        && (!('discordInvite' in p)
+            || (p.discordInvite is string
+                && (p.discordInvite == ''
+                    || p.discordInvite.matches('https://(discord[.]gg|discord[.]com/invite)/[A-Za-z0-9-]+'))));
     }
 
     function projectData(pid) {
@@ -81,6 +85,38 @@ service cloud.firestore {
       allow read, write: if signedIn() && request.auth.uid == uid;
     }
 
+    // ---------- Discord (le bot Dracronibot écrit avec les droits administrateur) ----------
+    // Lien entre mon compte du site et mon compte Discord : écrit par le bot uniquement.
+    match /discordLinks/{uid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if false;
+    }
+
+    // Serveurs Discord de projets dont je suis membre : calculé par le bot.
+    match /discordAccess/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Code à usage unique que je tape dans Discord (/lier) ; lu et supprimé par le bot.
+    match /discordLinkCodes/{code} {
+      allow create: if signedIn()
+        && code.size() == 8
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt', 'expiresAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(15, 'm');
+    }
+
+    // Demande de revérification de mon appartenance au serveur.
+    match /discordSync/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['requestedAt'])
+        && request.resource.data.requestedAt == request.time;
+    }
+
     // ---------- Projets ----------
     match /projects/{pid} {
       allow read: if isMember(resource.data);
@@ -91,13 +127,17 @@ service cloud.firestore {
         && request.resource.data.memberUids == [request.auth.uid]
         && request.resource.data.members.keys().hasOnly([request.auth.uid])
         && request.resource.data.members[request.auth.uid] == 'owner'
-        && request.resource.data.get('memberInfo', {}).keys().hasOnly([request.auth.uid]);
+        && request.resource.data.get('memberInfo', {}).keys().hasOnly([request.auth.uid])
+        // Les champs Discord résolus sont réservés au bot
+        && !request.resource.data.keys().hasAny(['discordGuildId', 'discordGuildName', 'discordResolvedInvite', 'discordStatus', 'discordBotInviteUrl']);
 
       allow update: if
         // 1. Le propriétaire gère tout (membres compris), sans perdre sa propre place
         (isOwner(resource.data)
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.memberUids.hasAll([resource.data.ownerUid])
+          && !request.resource.data.diff(resource.data).affectedKeys()
+               .hasAny(['discordGuildId', 'discordGuildName', 'discordResolvedInvite', 'discordStatus', 'discordBotInviteUrl'])
           && request.resource.data.members[resource.data.ownerUid] == 'owner'
           && validProject(request.resource.data))
         ||
@@ -137,6 +177,16 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['token', 'createdAt'])
           && inviteOk(pid, request.resource.data.token);
         allow read, delete: if isOwner(projectData(pid));
+      }
+
+      // ---------- Fichiers du serveur Discord du projet (indexés par le bot) ----------
+      // Visibles uniquement des membres du projet qui sont aussi membres du serveur Discord.
+      match /discordFiles/{mid} {
+        allow read: if isMember(projectData(pid))
+          && projectData(pid).get('discordGuildId', '')
+             in get(/databases/$(database)/documents/discordAccess/$(request.auth.uid)).data.guilds;
+        allow write: if false;
+        allow delete: if isOwner(projectData(pid));
       }
 
       // ---------- Arborescence : structure (visible de tous les membres) ----------

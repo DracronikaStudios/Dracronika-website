@@ -66,6 +66,26 @@ export async function copyText(text) {
     }
 }
 
+// Normalise un lien d'invitation Discord. "" = aucun, null = invalide.
+export function normalizeDiscordInvite(value) {
+    let v = String(value || "").trim();
+    if (!v) return "";
+    if (!/^https?:\/\//i.test(v)) v = "https://" + v;
+    try {
+        const u = new URL(v);
+        const host = u.hostname.replace(/^www\./, "").toLowerCase();
+        let code = null;
+        if (host === "discord.gg") code = u.pathname.slice(1);
+        else if (["discord.com", "discordapp.com"].includes(host) && u.pathname.startsWith("/invite/")) {
+            code = u.pathname.slice("/invite/".length);
+        }
+        if (!code || !/^[A-Za-z0-9-]{2,40}$/.test(code)) return null;
+        return host === "discord.gg" ? `https://discord.gg/${code}` : `https://discord.com/invite/${code}`;
+    } catch {
+        return null;
+    }
+}
+
 export function formatDateTime(ts) {
     return ts?.toDate
         ? ts.toDate().toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })

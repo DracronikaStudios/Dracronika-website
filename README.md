@@ -9,8 +9,17 @@ Bibliothèque de projets partagée (HTML/CSS/JS + Bootstrap 5, Firebase Authenti
 - [x] Étape 3 : page de projet avec arborescence (branches et liens)
 - [x] Étape 4a : membres, liens d'invitation, révocation, quitter un projet
 - [x] Étape 4b : liens à accès restreint (cadenas)
-- [ ] Étape 5 : passerelle Discord (site + bot dans un dépôt séparé)
-- [ ] Étape 6 : finitions (recherche, vue carte mentale)
+- [x] Étape 5 : carte mentale radiale (réglage « Affichage » : carte mentale ou dossiers en lignes)
+- [x] Étape 6 : passerelle Discord (site + bot Dracronibot dans un dépôt séparé)
+- [ ] Étape 7 : finitions (recherche dans l'arbre, glisser-déposer)
+
+## Discord
+
+- Dans « Modifier les infos » (ou à la création du projet), le propriétaire renseigne le lien d'invitation du serveur Discord.
+- Le bot **Dracronibot** (autre dépôt) retrouve le serveur, indexe les fichiers des salons publics et écrit l'état dans le projet
+  (champs `discord*`, que seul le bot peut modifier).
+- Chaque membre lie son compte avec un code (`/lier`), puis voit la liste des fichiers du serveur avec un lien vers chaque message.
+- Il faut publier les nouvelles `firestore.rules` pour que ces collections existent côté sécurité.
 
 ## Mise en route
 
@@ -56,6 +65,8 @@ js/dashboard.js       Liste / création / suppression de projets
 js/project.js         Arbre, liens restreints
 js/share.js           Membres et invitations
 js/join.js            Rejoindre via une invitation
+js/mindmap.js         Carte mentale radiale (SVG)
+js/discord.js         Carte Discord de la page projet
 firestore.rules       Règles de sécurité Firestore
 ```
 
@@ -67,3 +78,7 @@ firestore.rules       Règles de sécurité Firestore
 - `projects/{pid}/links/{nid}` : `url`, `allowedUids`, `createdBy` (URL secrète des liens restreints)
 - `projects/{pid}/invites/{jeton}` : `role`, `email`, `expiresAt`, `projectName`
 - `projects/{pid}/joins/{uid}` : jeton présenté pour rejoindre (visible du propriétaire)
+- `projects/{pid}/discordFiles/{messageId}` : fichiers du serveur Discord (écrits par le bot)
+- `projects/{pid}` (champs Discord) : `discordInvite` (saisi par le propriétaire), `discordGuildId`, `discordGuildName`, `discordStatus`, `discordBotInviteUrl` (écrits par le bot)
+- `discordLinks/{uid}`, `discordAccess/{uid}`, `discordLinkCodes/{code}`, `discordSync/{uid}` : liaison de compte (voir les règles)
+- `users/{uid}.prefs.view` : affichage choisi (`mindmap` ou `list`)

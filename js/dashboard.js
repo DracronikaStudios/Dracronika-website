@@ -14,7 +14,7 @@ import {
     where,
     serverTimestamp,
 } from "./firebase.js";
-import { commitBatches, userInfo } from "./tools.js";
+import { commitBatches, userInfo, normalizeDiscordInvite } from "./tools.js";
 
 const $ = (id) => document.getElementById(id);
 const projectsEl = $("projects");
@@ -103,9 +103,15 @@ async function start(user) {
         const rawUrl = $("p-url").value.trim();
         const siteUrl = rawUrl ? safeUrl(rawUrl) : "";
 
+        const discordInvite = normalizeDiscordInvite($("p-discord").value);
+
         if (!name) return;
         if (siteUrl === null) {
             showError("L'URL du site doit commencer par http:// ou https://");
+            return;
+        }
+        if (discordInvite === null) {
+            showError("Lien d'invitation Discord invalide (exemple : https://discord.gg/abc123).");
             return;
         }
 
@@ -116,6 +122,7 @@ async function start(user) {
                 name,
                 description,
                 siteUrl,
+                discordInvite,
                 ownerUid: user.uid,
                 members: { [user.uid]: "owner" },
                 memberInfo: { [user.uid]: userInfo(user) },
@@ -181,7 +188,7 @@ function render(snap, user) {
                 try {
                     // Firestore ne supprime pas les sous-collections en cascade :
                     // on supprime d'abord les nœuds de l'arbre, puis le projet.
-                    for (const sub of ["links", "nodes", "invites", "joins"]) {
+                    for (const sub of ["links", "nodes", "invites", "joins", "discordFiles"]) {
                         const snap = await getDocs(collection(db, "projects", p.id, sub));
                         await commitBatches(snap.docs.map((d) => (batch) => batch.delete(d.ref)));
                     }

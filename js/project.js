@@ -9,8 +9,11 @@ import {
     onSnapshot,
     serverTimestamp,
     writeBatch,
+    setDoc,
 } from "./firebase.js";
-import { deleteField } from "./firebase-extra.js";
+import { deleteField, getDoc } from "./firebase-extra.js";
+import { renderMindMap, ROOT_ID } from "./mindmap.js";
+import { initDiscord } from "./discord.js";
 import {
     safeUrl,
     el,
@@ -19,6 +22,7 @@ import {
     commitBatches,
     personName,
     userInfo,
+    normalizeDiscordInvite,
 } from "./tools.js";
 import { initShare } from "./share.js";
 
@@ -44,6 +48,8 @@ let fatal = false;
 let leaving = false;
 let healed = false;
 let share = null;
+let discord = null;
+let viewMode = "mindmap"; // "mindmap" (carte mentale) ou "list" (dossiers en lignes)
 
 // URL des liens restreints auxquels j'ai accès (id du nœud -> url), alimentées en direct.
 const linkUrls = new Map();
@@ -112,6 +118,16 @@ function start() {
         },
     });
 
+    discord = initDiscord({
+        user,
+        projectId,
+        getProject: () => project,
+        getRole: () => role,
+    });
+
+    setupViewMenu();
+    setupMapUi();
+
     onSnapshot(
         projectRef,
         (snap) => {
@@ -137,6 +153,7 @@ function start() {
             syncLinkSubs();
             renderTree();
             share.refresh();
+            discord.refresh();
         },
         () => {
             if (!leaving) showFatal("Projet introuvable ou accès refusé.");
@@ -190,6 +207,9 @@ function setupProjectModal() {
         $("e-name").value = project.name || "";
         $("e-desc").value = project.description || "";
         $("e-url").value = project.siteUrl || "";
+        $("e-discord").value = project.discordInvite || "";
+        // Seul le propriétaire peut changer le serveur Discord du projet
+        $("e-discord-group").classList.toggle("d-none", role !== "owner");
     });
 
     $("form-edit-project").addEventListener("submit", async (e) => {
@@ -210,12 +230,20 @@ function setupProjectModal() {
         const btn = $("btn-save-project");
         btn.disabled = true;
         try {
-            await updateDoc(projectRef, {
+            const changes = {
                 name,
                 description: $("e-desc").value.trim(),
                 siteUrl,
                 updatedAt: serverTimestamp(),
-            });
+            };
+            if (role === "owner") {
+                const discordInvite = normalizeDiscordInvite($("e-discord").value);
+                if (discordInvite === null) {
+                    throw new Error("Lien d'invitation Discord invalide (exemple : https://discord.gg/abc123)");
+                }
+                changes.discordInvite = discordInvite;
+            }
+            await updateDoc(projectRef, changes);
             bootstrap.Modal.getOrCreateInstance($("modal-edit-project")).hide();
         } catch (err) {
             errorBox.textContent = "Enregistrement impossible : " + err.message;
@@ -440,6 +468,14 @@ function renderTree() {
     if (!project) return;
     index = buildIndex();
 
+    const isMap = viewMode === "mindmap";
+    $("map-wrap").classList.toggle("d-none", !isMap);
+    $("tree").classList.toggle("d-none", isMap);
+    if (isMap) renderMap();
+    else renderList();
+}
+
+function renderList() {
     const container = $("tree");
     container.replaceChildren();
 
@@ -470,6 +506,275 @@ function renderTree() {
 
     rootUl.append(rootLi);
     container.append(rootUl);
+}
+
+// ---------- Réglage d'affichage (carte mentale ou dossiers) ----------
+const VIEW_KEY = "dracronika:view";
+
+function updateViewMenu() {
+    document.querySelectorAll("[data-view]").forEach((b) => {
+        const active = b.dataset.view === viewMode;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-current", String(active));
+    });
+}
+
+function setViewMode(mode, persist = true) {
+    if (mode !== "mindmap" && mode !== "list") return;
+    viewMode = mode;
+    if (persist) {
+        try {
+            localStorage.setItem(VIEW_KEY, mode);
+        } catch {
+            /* stockage indisponible */
+        }
+        // Mémorisé dans le compte : le choix suit la personne d'un appareil à l'autre.
+        setDoc(doc(db, "users", user.uid), { prefs: { view: mode } }, { merge: true }).catch(() => {});
+    }
+    updateViewMenu();
+    renderTree();
+}
+
+function setupViewMenu() {
+    try {
+        const saved = localStorage.getItem(VIEW_KEY);
+        if (saved === "mindmap" || saved === "list") viewMode = saved;
+    } catch {
+        /* stockage indisponible */
+    }
+    document.querySelectorAll("[data-view]").forEach((b) =>
+        b.addEventListener("click", () => setViewMode(b.dataset.view))
+    );
+    updateViewMenu();
+
+    getDoc(doc(db, "users", user.uid))
+        .then((snap) => {
+            const v = snap.data()?.prefs?.view;
+            if ((v === "mindmap" || v === "list") && v !== viewMode) setViewMode(v, false);
+        })
+        .catch(() => {});
+}
+
+// ---------- Carte mentale ----------
+let selectedId = null;
+let mapScale = null;
+let mapNatural = null;
+let mapCentered = false;
+let justPanned = false;
+const MAP_MIN = 0.3;
+const MAP_MAX = 2.5;
+
+// État d'affichage d'un lien (visible, restreint avec accès, ou verrouillé)
+function linkState(n) {
+    if (!n.restricted) {
+        return { url: safeUrl(n.url || ""), locked: false, restricted: false, title: "" };
+    }
+    const url = hasAccess(n) ? safeUrl(linkUrls.get(n.id) || "") : null;
+    const names = allowedNames(n);
+    return {
+        url,
+        locked: !url,
+        restricted: true,
+        title: "Accès restreint" + (names.length ? " : " + names.join(", ") : ""),
+    };
+}
+
+function describeNode(n) {
+    if (n.type === "branch") {
+        return { kind: "branch", label: n.label, icon: collapsed.has(n.id) ? "📁" : "📂", title: n.label };
+    }
+    const s = linkState(n);
+    return {
+        kind: "link",
+        label: n.label,
+        icon: s.locked ? "🔒" : linkIcon(s.url || ""),
+        title: s.restricted ? `${n.label} — ${s.title}` : n.label,
+        locked: s.locked,
+        href: s.url,
+    };
+}
+
+function parentKeyOf(n) {
+    return n.parentId && nodes.some((x) => x.id === n.parentId) ? n.parentId : null;
+}
+
+function selectedNode() {
+    return selectedId && selectedId !== ROOT_ID ? nodes.find((n) => n.id === selectedId) ?? null : null;
+}
+
+function applyMapScale() {
+    if (!mapNatural) return;
+    mapNatural.svg.setAttribute("width", String(Math.round(mapNatural.width * mapScale)));
+    mapNatural.svg.setAttribute("height", String(Math.round(mapNatural.height * mapScale)));
+}
+
+function fitMapScale() {
+    const wrap = $("map");
+    if (!mapNatural || !wrap.clientWidth) return;
+    const s = Math.min((wrap.clientWidth - 8) / mapNatural.width, (wrap.clientHeight - 8) / mapNatural.height);
+    mapScale = Math.min(1, Math.max(MAP_MIN, s));
+}
+
+function openNodeLink(id) {
+    const n = nodes.find((x) => x.id === id);
+    const url = n?.type === "link" ? linkState(n).url : null;
+    if (url) window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function selectNode(id) {
+    selectedId = id;
+    renderMap();
+}
+
+function renderMap() {
+    if (!project) return;
+    if (selectedId && selectedId !== ROOT_ID && !nodes.some((n) => n.id === selectedId)) selectedId = null;
+
+    const wrap = $("map");
+    const left = wrap.scrollLeft;
+    const top = wrap.scrollTop;
+
+    mapNatural = renderMindMap({
+        container: wrap,
+        rootLabel: project.name,
+        getChildren: (id) => index.get(id) ?? [],
+        describe: describeNode,
+        isCollapsed: (id) => collapsed.has(id),
+        onToggle: toggleBranch,
+        onSelect: selectNode,
+        onOpen: openNodeLink,
+        selectedId,
+    });
+
+    if (mapScale === null) fitMapScale();
+    applyMapScale();
+
+    if (!mapCentered && wrap.clientWidth) {
+        mapCentered = true;
+        wrap.scrollLeft = Math.max(0, (wrap.scrollWidth - wrap.clientWidth) / 2);
+        wrap.scrollTop = Math.max(0, (wrap.scrollHeight - wrap.clientHeight) / 2);
+    } else {
+        wrap.scrollLeft = left;
+        wrap.scrollTop = top;
+    }
+    updateMapToolbar();
+}
+
+function updateMapToolbar() {
+    const show = (id, visible) => $(id).classList.toggle("d-none", !visible);
+    const node = selectedNode();
+    const isRoot = selectedId === ROOT_ID;
+
+    $("map-selection").textContent = isRoot
+        ? `🗂️ ${project.name}`
+        : node
+        ? `${describeNode(node).icon} ${node.label}`
+        : "Cliquez sur un élément pour le sélectionner (double-clic sur un lien pour l'ouvrir).";
+
+    const open = $("map-open");
+    const url = node?.type === "link" ? linkState(node).url : null;
+    if (url) {
+        open.href = url;
+        show("map-open", true);
+    } else {
+        open.removeAttribute("href");
+        show("map-open", false);
+    }
+
+    const isBranch = isRoot || node?.type === "branch";
+    show("map-add-branch", canEdit && isBranch);
+    show("map-add-link", canEdit && isBranch);
+    show("map-edit", !!node && canManage(node));
+
+    const siblings = node ? index.get(parentKeyOf(node)) ?? [] : [];
+    const pos = siblings.findIndex((s) => s.id === node?.id);
+    show("map-up", canEdit && !!node);
+    show("map-down", canEdit && !!node);
+    $("map-up").disabled = pos <= 0;
+    $("map-down").disabled = pos < 0 || pos >= siblings.length - 1;
+
+    const hasKids = node?.type === "branch" && (index.get(node.id)?.length ?? 0) > 0;
+    show("map-collapse", hasKids);
+    if (hasKids) $("map-collapse").textContent = collapsed.has(node.id) ? "Déplier" : "Replier";
+}
+
+function setupMapUi() {
+    const wrap = $("map");
+
+    const zoom = (factor) => {
+        if (!mapNatural) return;
+        mapScale = Math.min(MAP_MAX, Math.max(MAP_MIN, (mapScale ?? 1) * factor));
+        applyMapScale();
+    };
+    $("map-zoom-in").addEventListener("click", () => zoom(1.2));
+    $("map-zoom-out").addEventListener("click", () => zoom(1 / 1.2));
+    $("map-zoom-fit").addEventListener("click", () => {
+        fitMapScale();
+        applyMapScale();
+        wrap.scrollLeft = Math.max(0, (wrap.scrollWidth - wrap.clientWidth) / 2);
+        wrap.scrollTop = Math.max(0, (wrap.scrollHeight - wrap.clientHeight) / 2);
+    });
+
+    const parentOfSelection = () => (selectedId === ROOT_ID ? null : selectedId);
+    $("map-add-branch").addEventListener("click", () =>
+        openNodeModal({ mode: "create", type: "branch", parentId: parentOfSelection() })
+    );
+    $("map-add-link").addEventListener("click", () =>
+        openNodeModal({ mode: "create", type: "link", parentId: parentOfSelection() })
+    );
+    $("map-edit").addEventListener("click", () => {
+        const n = selectedNode();
+        if (n) openNodeModal({ mode: "edit", type: n.type, node: n });
+    });
+    $("map-up").addEventListener("click", () => {
+        const n = selectedNode();
+        if (n) moveNode(n, parentKeyOf(n), -1);
+    });
+    $("map-down").addEventListener("click", () => {
+        const n = selectedNode();
+        if (n) moveNode(n, parentKeyOf(n), +1);
+    });
+    $("map-collapse").addEventListener("click", () => {
+        const n = selectedNode();
+        if (n) toggleBranch(n.id);
+    });
+
+    // Déplacement de la carte en la faisant glisser
+    let drag = null;
+    wrap.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || e.target.closest(".mm-node, .mm-toggle")) return;
+        drag = { x: e.clientX, y: e.clientY, left: wrap.scrollLeft, top: wrap.scrollTop, moved: false };
+        wrap.setPointerCapture(e.pointerId);
+    });
+    wrap.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.x;
+        const dy = e.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) > 4) {
+            drag.moved = true;
+            wrap.classList.add("panning");
+        }
+        if (drag.moved) {
+            wrap.scrollLeft = drag.left - dx;
+            wrap.scrollTop = drag.top - dy;
+        }
+    });
+    const endDrag = () => {
+        if (drag?.moved) {
+            justPanned = true;
+            setTimeout(() => (justPanned = false), 0);
+        }
+        drag = null;
+        wrap.classList.remove("panning");
+    };
+    wrap.addEventListener("pointerup", endDrag);
+    wrap.addEventListener("pointercancel", endDrag);
+
+    // Clic dans le vide : on désélectionne
+    wrap.addEventListener("click", (e) => {
+        if (justPanned || e.target.closest(".mm-node, .mm-toggle")) return;
+        if (selectedId !== null) selectNode(null);
+    });
 }
 
 // ---------- Réorganisation ----------

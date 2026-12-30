@@ -4,4 +4,4 @@ const V = "11.10.0";
 
 const fs = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore.js`);
 
-export const { getDoc, arrayUnion, arrayRemove, deleteField, Timestamp } = fs;
+export const { getDoc, arrayUnion, arrayRemove, deleteField, Timestamp, orderBy, limit } = fs;

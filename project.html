@@ -41,6 +41,15 @@
                     <a id="project-url" class="small d-none" target="_blank" rel="noopener noreferrer"></a>
                 </div>
                 <div class="d-flex gap-2">
+                    <div class="dropdown">
+                        <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button"
+                                data-bs-toggle="dropdown" aria-expanded="false">⚙ Affichage</button>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><h6 class="dropdown-header">Affichage de l'arborescence</h6></li>
+                            <li><button class="dropdown-item" type="button" data-view="mindmap">🕸️ Carte mentale</button></li>
+                            <li><button class="dropdown-item" type="button" data-view="list">📂 Dossiers en lignes</button></li>
+                        </ul>
+                    </div>
                     <button id="btn-edit-project" class="btn btn-outline-secondary btn-sm d-none" type="button"
                             data-bs-toggle="modal" data-bs-target="#modal-edit-project">
                         Modifier les infos
@@ -54,7 +63,37 @@
 
             <section class="card">
                 <div class="card-body">
-                    <div id="tree"></div>
+                    <div id="map-wrap">
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                            <div class="btn-group btn-group-sm" role="group" aria-label="Zoom">
+                                <button id="map-zoom-out" class="btn btn-outline-secondary" type="button" title="Dézoomer">−</button>
+                                <button id="map-zoom-fit" class="btn btn-outline-secondary" type="button" title="Tout afficher">Ajuster</button>
+                                <button id="map-zoom-in" class="btn btn-outline-secondary" type="button" title="Zoomer">＋</button>
+                            </div>
+                            <div class="d-flex flex-wrap align-items-center gap-2 ms-md-auto">
+                                <span id="map-selection" class="small text-body-secondary"></span>
+                                <a id="map-open" class="btn btn-primary btn-sm d-none" target="_blank" rel="noopener noreferrer">Ouvrir ↗</a>
+                                <button id="map-add-branch" class="btn btn-outline-primary btn-sm d-none" type="button">＋ Branche</button>
+                                <button id="map-add-link" class="btn btn-outline-primary btn-sm d-none" type="button">＋ Lien</button>
+                                <button id="map-edit" class="btn btn-outline-secondary btn-sm d-none" type="button">✎ Modifier</button>
+                                <button id="map-up" class="btn btn-outline-secondary btn-sm d-none" type="button" title="Monter">↑</button>
+                                <button id="map-down" class="btn btn-outline-secondary btn-sm d-none" type="button" title="Descendre">↓</button>
+                                <button id="map-collapse" class="btn btn-outline-secondary btn-sm d-none" type="button">Replier</button>
+                            </div>
+                        </div>
+                        <div id="map" class="mindmap"></div>
+                    </div>
+                    <div id="tree" class="d-none"></div>
+                </div>
+            </section>
+
+            <section id="discord-card" class="card mt-4 d-none">
+                <div class="card-body">
+                    <h2 class="h5 d-flex align-items-center gap-2 mb-3">
+                        <span>💬</span> Discord
+                        <span id="discord-guild" class="badge text-bg-secondary fw-normal d-none"></span>
+                    </h2>
+                    <div id="discord-body"></div>
                 </div>
             </section>
         </div>
@@ -81,6 +120,11 @@
                     <div class="mb-3">
                         <label for="e-url" class="form-label">URL du site (optionnel)</label>
                         <input id="e-url" class="form-control" type="url" maxlength="300" placeholder="https://…" />
+                    </div>
+                    <div class="mb-3" id="e-discord-group">
+                        <label for="e-discord" class="form-label">Serveur Discord (lien d'invitation, optionnel)</label>
+                        <input id="e-discord" class="form-control" maxlength="120" placeholder="https://discord.gg/…" />
+                        <div class="form-text">Le bot Dracronibot doit aussi être ajouté à ce serveur.</div>
                     </div>
                 </div>
                 <div class="modal-footer">
