@@ -471,8 +471,12 @@ function renderTree() {
     const isMap = viewMode === "mindmap";
     $("map-wrap").classList.toggle("d-none", !isMap);
     $("tree").classList.toggle("d-none", isMap);
-    if (isMap) renderMap();
-    else renderList();
+    document.body.classList.toggle("map-mode", isMap);
+    if (isMap) {
+        window.scrollTo(0, 0);
+        sizeMapToViewport();
+        renderMap();
+    } else renderList();
 }
 
 function renderList() {
@@ -698,14 +702,54 @@ function updateMapToolbar() {
     if (hasKids) $("map-collapse").textContent = collapsed.has(node.id) ? "Déplier" : "Replier";
 }
 
+// En mode carte, la page ne défile plus : la carte occupe toute la hauteur restante de la fenêtre
+function sizeMapToViewport() {
+    const wrap = $("map");
+    if (viewMode !== "mindmap" || $("map-wrap").classList.contains("d-none")) return;
+    wrap.style.height = "";
+    const top = wrap.getBoundingClientRect().top + window.scrollY;
+    wrap.style.height = Math.max(300, window.innerHeight - top - 40) + "px";
+}
+
 function setupMapUi() {
     const wrap = $("map");
+
+    window.addEventListener("resize", sizeMapToViewport);
+
+    // La carte Discord devient un panneau flottant en mode carte (la page ne défile plus)
+    const card = $("discord-card");
+    const discordBtn = $("map-discord");
+    const syncDiscordBtn = () => discordBtn.classList.toggle("d-none", card.classList.contains("d-none"));
+    new MutationObserver(syncDiscordBtn).observe(card, { attributes: true, attributeFilter: ["class"] });
+    syncDiscordBtn();
+    discordBtn.addEventListener("click", () => card.classList.toggle("open"));
 
     const zoom = (factor) => {
         if (!mapNatural) return;
         mapScale = Math.min(MAP_MAX, Math.max(MAP_MIN, (mapScale ?? 1) * factor));
         applyMapScale();
     };
+    // Molette : zoom centré sur le pointeur (le point sous la souris reste en place)
+    wrap.addEventListener(
+        "wheel",
+        (e) => {
+            e.preventDefault();
+            if (!mapNatural) return;
+            const svg = mapNatural.svg;
+            const before = svg.getBoundingClientRect();
+            if (!before.width || !before.height) return;
+            const rx = (e.clientX - before.left) / before.width;
+            const ry = (e.clientY - before.top) / before.height;
+            const delta = Math.max(-120, Math.min(120, e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY));
+            mapScale = Math.min(MAP_MAX, Math.max(MAP_MIN, (mapScale ?? 1) * Math.exp(-delta * 0.0015)));
+            applyMapScale();
+            const after = svg.getBoundingClientRect();
+            wrap.scrollLeft += after.left + rx * after.width - e.clientX;
+            wrap.scrollTop += after.top + ry * after.height - e.clientY;
+        },
+        { passive: false }
+    );
+
     $("map-zoom-in").addEventListener("click", () => zoom(1.2));
     $("map-zoom-out").addEventListener("click", () => zoom(1 / 1.2));
     $("map-zoom-fit").addEventListener("click", () => {
