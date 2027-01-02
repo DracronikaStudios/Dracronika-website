@@ -50,13 +50,6 @@ function safeUrl(value) {
     }
 }
 
-function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-}
-
 const ROLE_LABELS = { owner: "Propriétaire", admin: "Administrateur", editor: "Éditeur", viewer: "Lecteur" };
 const ROLE_BADGES = { owner: "text-bg-warning", admin: "text-bg-danger", editor: "text-bg-info", viewer: "text-bg-secondary" };
 
