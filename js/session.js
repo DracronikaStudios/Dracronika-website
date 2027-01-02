@@ -81,5 +81,7 @@ export async function startSession(user) {
 
     const info = effectiveInfo(user, profile);
     renderNavbar(user, info, admin);
+    // Fenêtre de profil (import différé : profil-ui dépend lui-même de ce fichier)
+    import("./profile-ui.js").then((m) => m.initProfileModal(user, profile)).catch((err) => console.warn("Profil :", err));
     return { profile, info, isAdmin: admin };
 }

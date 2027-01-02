@@ -18,7 +18,7 @@
             </a>
             <div class="d-flex align-items-center gap-3">
                 <a id="admin-link" class="btn btn-outline-warning btn-sm d-none" href="admin.html">Administration</a>
-                <a id="user-chip" class="d-flex align-items-center gap-2 text-decoration-none text-body-secondary" href="profile.html">
+                <a id="user-chip" class="d-flex align-items-center gap-2 text-decoration-none text-body-secondary" href="#">
                     <span id="user-name" class="small d-none d-sm-inline"></span>
                     <span id="user-avatar" class="d-inline-flex"></span>
                 </a>
@@ -57,6 +57,8 @@
                             data-bs-toggle="modal" data-bs-target="#modal-edit-project">
                         Modifier les infos
                     </button>
+                    <button id="btn-discord" class="btn btn-outline-secondary btn-sm d-none" type="button"
+                            title="Afficher ou masquer le panneau Discord">💬 Discord</button>
                     <button id="btn-share" class="btn btn-outline-primary btn-sm" type="button"
                             data-bs-toggle="modal" data-bs-target="#modal-share">
                         Membres
@@ -73,7 +75,6 @@
                                 <button id="map-zoom-fit" class="btn btn-outline-secondary" type="button" title="Tout afficher">Ajuster</button>
                                 <button id="map-zoom-in" class="btn btn-outline-secondary" type="button" title="Zoomer">＋</button>
                             </div>
-                            <button id="map-discord" class="btn btn-outline-secondary btn-sm d-none" type="button">Discord</button>
                             <div class="d-flex flex-wrap align-items-center gap-2 ms-md-auto">
                                 <span id="map-selection" class="small text-body-secondary"></span>
                                 <a id="map-open" class="btn btn-primary btn-sm d-none" target="_blank" rel="noopener noreferrer">Ouvrir ↗</a>
@@ -96,6 +97,12 @@
                     <h2 class="h5 d-flex align-items-center gap-2 mb-3">
                         <span>💬</span> Discord
                         <span id="discord-guild" class="badge text-bg-secondary fw-normal d-none"></span>
+                        <span class="ms-auto d-flex gap-1">
+                            <button id="discord-expand" class="btn btn-outline-secondary btn-sm py-0" type="button"
+                                    title="Agrandir" aria-label="Agrandir">⤢</button>
+                            <button id="discord-close" class="btn btn-outline-secondary btn-sm py-0" type="button"
+                                    title="Fermer (Échap)" aria-label="Fermer">✕</button>
+                        </span>
                     </h2>
                     <div id="discord-body"></div>
                 </div>

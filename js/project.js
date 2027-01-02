@@ -777,23 +777,39 @@ function setupMapUi() {
 
     window.addEventListener("resize", sizeMapToViewport);
 
-    // La carte Discord devient un panneau flottant en mode carte (la page ne défile plus)
+    // Panneau Discord flottant (en bas à droite), agrandissable au centre ; Échap le ferme
     const card = $("discord-card");
-    const discordBtn = $("map-discord");
+    const discordBtn = $("btn-discord");
     const syncDiscordBtn = () => discordBtn.classList.toggle("d-none", card.classList.contains("d-none"));
     new MutationObserver(syncDiscordBtn).observe(card, { attributes: true, attributeFilter: ["class"] });
     syncDiscordBtn();
-    discordBtn.addEventListener("click", () => card.classList.toggle("open"));
+    const setDiscordOpen = (open) => {
+        card.classList.toggle("open", open);
+        if (!open) card.classList.remove("expanded");
+        $("discord-expand").textContent = card.classList.contains("expanded") ? "⤡" : "⤢";
+    };
+    discordBtn.addEventListener("click", () => setDiscordOpen(!card.classList.contains("open")));
+    $("discord-close").addEventListener("click", () => setDiscordOpen(false));
+    $("discord-expand").addEventListener("click", () => {
+        card.classList.toggle("expanded");
+        $("discord-expand").textContent = card.classList.contains("expanded") ? "⤡" : "⤢";
+        $("discord-expand").title = card.classList.contains("expanded") ? "Réduire" : "Agrandir";
+    });
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && card.classList.contains("open") && !document.querySelector(".modal.show")) setDiscordOpen(false);
+    });
 
     const zoom = (factor) => {
         if (!mapNatural) return;
         mapScale = Math.min(MAP_MAX, Math.max(MAP_MIN, (mapScale ?? 1) * factor));
         applyMapScale();
     };
-    // Molette : zoom centré sur le pointeur (le point sous la souris reste en place)
+    // Ctrl + molette : zoom centré sur le pointeur (le point sous la souris reste en place)
     wrap.addEventListener(
         "wheel",
         (e) => {
+            // Molette seule : la carte défile normalement. Ctrl (ou Cmd, ou pincement) + molette : zoom.
+            if (!e.ctrlKey && !e.metaKey) return;
             e.preventDefault();
             if (!mapNatural) return;
             const svg = mapNatural.svg;

@@ -88,7 +88,7 @@ firestore.rules       Règles de sécurité Firestore
 - **Accès** : toute personne qui se connecte avec Google crée une demande d'accès (« en attente »). Le compte administrateur
   (`magic.evil75@gmail.com`, aussi écrit dans `firestore.rules` et `js/session.js`) l'approuve ou la refuse depuis `admin.html`.
   Les règles Firestore bloquent tout compte non approuvé. Les personnes déjà membres de projets doivent donc être approuvées une fois.
-- **Profil** (`profile.html`) : pseudo affiché et avatar (photo du compte Google, ou emoji sur fond de couleur).
+- **Profil** (fenêtre ouverte en cliquant sur votre pseudo / photo, sans quitter la page) : pseudo affiché et avatar (photo du compte Google, ou emoji sur fond de couleur).
   Le survol du pseudo / de la photo dans la barre du haut indique le compte connecté.
 - **Rôles** : le propriétaire les crée dans « Membres et partage », les attribue aux membres, puis les utilise pour restreindre un lien
   (en plus du choix membre par membre) ou la modification d'une branche.
