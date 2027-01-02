@@ -36,14 +36,64 @@ export async function commitBatches(ops, size = 20) {
     }
 }
 
+// ---------- Profil et avatars ----------
+export const AVATAR_EMOJIS = [
+    "🐉", "🔥", "⚔️", "🛡️", "🏹", "🧙", "🦊", "🐺", "🦉", "🐱", "🐸", "🦄",
+    "🎨", "🎵", "🎮", "💻", "📚", "🌙", "⭐", "🍀", "💎", "🚀", "🌊", "🍄",
+];
+export const AVATAR_COLORS = [
+    "#e74c3c", "#e67e22", "#f1c40f", "#2ecc71", "#1abc9c", "#3498db",
+    "#6c5ce7", "#9b59b6", "#e84393", "#95a5a6", "#34495e", "#8d6e63",
+];
+
+// Profil de la personne connectée (users/{uid}), renseigné au démarrage de chaque page.
+let cachedProfile = null;
+export function setCachedProfile(profile) {
+    cachedProfile = profile || {};
+}
+
+// Nom et avatar effectivement affichés : pseudo choisi sinon nom du compte Google ;
+// photo du compte Google sinon avatar (emoji sur fond coloré).
+export function effectiveInfo(user, profile = cachedProfile) {
+    const preset = profile?.avatarMode === "preset";
+    const info = {
+        name: String(profile?.nickname || user.displayName || "").trim().slice(0, 100),
+        email: user.email || "",
+        photoURL: preset ? "" : user.photoURL || "",
+    };
+    if (preset) {
+        info.emoji = String(profile.emoji || "").slice(0, 8);
+        info.color = /^#[0-9a-fA-F]{6}$/.test(profile.color || "") ? profile.color : "#6c757d";
+    }
+    return info;
+}
+
 // Informations publiques d'un utilisateur, copiées dans le projet (memberInfo)
 // pour afficher les noms des membres sans exposer la collection "users".
-export function userInfo(user) {
-    return {
-        name: user.displayName || "",
-        email: user.email || "",
-        photoURL: user.photoURL || "",
-    };
+export function userInfo(user, profile = cachedProfile) {
+    return effectiveInfo(user, profile);
+}
+
+// Pastille d'avatar : photo, sinon emoji sur fond coloré, sinon initiale.
+export function makeAvatar(info, uid = "", size = 36) {
+    if (info?.photoURL) {
+        const img = el("img", "rounded-circle");
+        img.src = info.photoURL;
+        img.width = size;
+        img.height = size;
+        img.alt = "";
+        img.referrerPolicy = "no-referrer";
+        return img;
+    }
+    const letter = personName(info, uid).trim().charAt(0).toUpperCase() || "?";
+    const badge = el("div", "avatar-fallback rounded-circle", info?.emoji || letter);
+    badge.style.width = badge.style.height = size + "px";
+    badge.style.fontSize = Math.round(size * (info?.emoji ? 0.55 : 0.45)) + "px";
+    if (info?.color) {
+        badge.style.background = info.color;
+        badge.style.color = "#fff";
+    }
+    return badge;
 }
 
 export function personName(info, uid) {

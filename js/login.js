@@ -2,6 +2,7 @@ import {
     auth,
     GoogleAuthProvider,
     signInWithPopup,
+    signOut,
     onAuthStateChanged,
 } from "./firebase.js";
 
@@ -20,9 +21,32 @@ function nextUrl() {
     return next && /^[A-Za-z0-9_-]+\.html(\?[A-Za-z0-9_=&%.\-]*)?$/.test(next) ? next : "app.html";
 }
 
-// Déjà connecté ? On file directement vers la bonne page.
+// Message affiché quand le compte n'a pas (encore) été autorisé par l'administrateur
+const ACCESS_MESSAGES = {
+    pending:
+        "Votre demande d'accès a bien été enregistrée. L'administrateur doit l'approuver avant que vous puissiez utiliser le site. Revenez plus tard et cliquez sur « Vérifier à nouveau ».",
+    denied: "L'accès à ce site a été refusé pour ce compte. Si c'est une erreur, contactez l'administrateur de Dracronika Studio.",
+    error: "Impossible de vérifier votre accès pour le moment. Réessayez dans un instant.",
+};
+const accessStatus = new URLSearchParams(location.search).get("access");
+
+function showAccessBox(user) {
+    btn.classList.add("d-none");
+    document.getElementById("access-message").textContent =
+        (ACCESS_MESSAGES[accessStatus] || ACCESS_MESSAGES.error) + ` (Compte : ${user.email})`;
+    document.getElementById("access-box").classList.remove("d-none");
+    document.getElementById("btn-recheck").onclick = () => location.replace(nextUrl());
+    document.getElementById("btn-switch-account").onclick = async () => {
+        await signOut(auth);
+        location.replace("index.html");
+    };
+}
+
+// Déjà connecté ? On file directement vers la bonne page (sauf si l'accès vient d'être refusé ou est en attente).
 onAuthStateChanged(auth, (user) => {
-    if (user) location.replace(nextUrl());
+    if (!user) return;
+    if (accessStatus) showAccessBox(user);
+    else location.replace(nextUrl());
 });
 
 btn.addEventListener("click", async () => {

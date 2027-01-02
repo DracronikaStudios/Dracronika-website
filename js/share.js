@@ -8,7 +8,7 @@ import {
     onSnapshot,
     serverTimestamp,
 } from "./firebase.js";
-import { arrayRemove, deleteField, Timestamp } from "./firebase-extra.js";
+import { arrayRemove, arrayUnion, deleteField, Timestamp } from "./firebase-extra.js";
 import {
     el,
     ROLE_LABELS,
@@ -17,24 +17,13 @@ import {
     copyText,
     personName,
     formatDateTime,
+    makeAvatar,
 } from "./tools.js";
 
 const $ = (id) => document.getElementById(id);
 const ROLE_ORDER = { owner: 0, editor: 1, viewer: 2 };
 
-function avatar(info, uid) {
-    if (info?.photoURL) {
-        const img = el("img", "rounded-circle");
-        img.src = info.photoURL;
-        img.width = 36;
-        img.height = 36;
-        img.alt = "";
-        img.referrerPolicy = "no-referrer";
-        return img;
-    }
-    const letter = personName(info, uid).trim().charAt(0).toUpperCase() || "?";
-    return el("div", "avatar-fallback rounded-circle", letter);
-}
+const avatar = (info, uid) => makeAvatar(info, uid, 36);
 
 export function initShare({ user, projectId, getProject, getRole, setLeaving }) {
     const projectRef = doc(db, "projects", projectId);
@@ -63,14 +52,94 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
         infoBox.classList.add("d-none");
     }
 
-    function removalChanges(uid) {
-        return {
+    // withRoles : seul le propriétaire peut aussi effacer les rôles du membre retiré
+    function removalChanges(uid, withRoles = false) {
+        const changes = {
             [`members.${uid}`]: deleteField(),
             [`memberInfo.${uid}`]: deleteField(),
             memberUids: arrayRemove(uid),
             updatedAt: serverTimestamp(),
         };
+        if (withRoles) changes[`memberRoles.${uid}`] = deleteField();
+        return changes;
     }
+
+    // ---------- Rôles du projet ----------
+    const sortedRoles = () =>
+        Object.entries(getProject().roles || {})
+            .map(([id, r]) => ({ id, name: r.name || id }))
+            .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+
+    function renderRoles() {
+        const list = $("share-roles");
+        if (!list) return;
+        list.replaceChildren();
+        const project = getProject();
+        const roles = sortedRoles();
+        if (!roles.length) {
+            list.append(el("li", "list-group-item small text-body-secondary", "Aucun rôle pour l'instant."));
+            return;
+        }
+        for (const r of roles) {
+            const count = Object.values(project.memberRoles || {}).filter((l) => l.includes(r.id)).length;
+            const li = el("li", "list-group-item d-flex align-items-center gap-2 flex-wrap");
+            li.append(el("span", "me-auto", "🏷️ " + r.name), el("span", "small text-body-secondary", `${count} membre(s)`));
+
+            const rename = el("button", "btn btn-outline-secondary btn-sm", "Renommer");
+            rename.type = "button";
+            rename.addEventListener("click", async () => {
+                const name = (prompt("Nouveau nom du rôle :", r.name) || "").trim().slice(0, 30);
+                if (!name || name === r.name) return;
+                clearMessages();
+                try {
+                    await updateDoc(projectRef, { [`roles.${r.id}.name`]: name, updatedAt: serverTimestamp() });
+                } catch (err) {
+                    fail("Renommage impossible : " + err.message);
+                }
+            });
+
+            const remove = el("button", "btn btn-outline-danger btn-sm", "Supprimer");
+            remove.type = "button";
+            remove.addEventListener("click", async () => {
+                if (!confirm(`Supprimer le rôle « ${r.name} » ? Il sera retiré des membres et des restrictions qui l'utilisent.`)) return;
+                clearMessages();
+                const changes = { [`roles.${r.id}`]: deleteField(), updatedAt: serverTimestamp() };
+                for (const [uid, list] of Object.entries(project.memberRoles || {})) {
+                    if (list.includes(r.id)) changes[`memberRoles.${uid}`] = arrayRemove(r.id);
+                }
+                try {
+                    await updateDoc(projectRef, changes);
+                } catch (err) {
+                    fail("Suppression impossible : " + err.message);
+                }
+            });
+            li.append(rename, remove);
+            list.append(li);
+        }
+    }
+
+    $("form-role").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        clearMessages();
+        const name = $("role-name").value.trim().slice(0, 30);
+        if (!name) return;
+        const project = getProject();
+        if (Object.keys(project.roles || {}).length >= 20) {
+            fail("20 rôles au maximum.");
+            return;
+        }
+        if (sortedRoles().some((r) => r.name.toLowerCase() === name.toLowerCase())) {
+            fail("Ce rôle existe déjà.");
+            return;
+        }
+        const id = "r" + randomToken(6).replace(/[^A-Za-z0-9]/g, "").slice(0, 8).toLowerCase();
+        try {
+            await updateDoc(projectRef, { [`roles.${id}`]: { name }, updatedAt: serverTimestamp() });
+            e.target.reset();
+        } catch (err) {
+            fail("Création du rôle impossible : " + err.message);
+        }
+    });
 
     // ---------- Membres ----------
     function renderMembers() {
@@ -97,6 +166,35 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
             if (infos[uid]?.email) text.append(el("div", "small text-body-secondary", infos[uid].email));
 
             li.append(avatar(infos[uid], uid), text);
+
+            // Rôles du projet : pastilles à cocher pour le propriétaire, simple affichage pour les autres
+            const allRoles = sortedRoles();
+            const mine = project.memberRoles?.[uid] || [];
+            if (allRoles.length && (isOwner || mine.length)) {
+                const chips = el("div", "d-flex flex-wrap gap-1 w-100 ps-5 ms-2");
+                chips.style.order = "10";
+                for (const r of allRoles) {
+                    const has = mine.includes(r.id);
+                    if (!isOwner && !has) continue;
+                    const chip = el("button", "btn btn-sm py-0 " + (has ? "btn-info" : "btn-outline-secondary"), r.name);
+                    chip.type = "button";
+                    chip.disabled = !isOwner;
+                    chip.title = isOwner ? (has ? "Retirer ce rôle" : "Donner ce rôle") : "";
+                    chip.addEventListener("click", async () => {
+                        clearMessages();
+                        try {
+                            await updateDoc(projectRef, {
+                                [`memberRoles.${uid}`]: has ? arrayRemove(r.id) : arrayUnion(r.id),
+                                updatedAt: serverTimestamp(),
+                            });
+                        } catch (err) {
+                            fail("Changement de rôle impossible : " + err.message);
+                        }
+                    });
+                    chips.append(chip);
+                }
+                li.append(chips);
+            }
 
             if (isOwner && memberRole !== "owner") {
                 const select = el("select", "form-select form-select-sm w-auto");
@@ -126,7 +224,7 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
                     if (!confirm(`Retirer ${personName(infos[uid], uid)} du projet ? Son accès sera révoqué immédiatement.`)) return;
                     clearMessages();
                     try {
-                        await updateDoc(projectRef, removalChanges(uid));
+                        await updateDoc(projectRef, removalChanges(uid, true));
                     } catch (err) {
                         fail("Retrait impossible : " + err.message);
                     }
@@ -272,6 +370,7 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
         }
 
         renderMembers();
+        renderRoles();
         renderInvites();
     }
 

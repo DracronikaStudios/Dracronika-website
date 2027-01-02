@@ -4,8 +4,23 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ---------- Fonctions utilitaires ----------
+    // Administrateur du site (peut approuver ou refuser les demandes d'accès)
+    function isSiteAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'magic.evil75@gmail.com';
+    }
+
+    // Compte dont la demande d'accès a été approuvée (ou administrateur)
+    function approved() {
+      return isSiteAdmin()
+        || (exists(/databases/$(database)/documents/accessRequests/$(request.auth.uid))
+            && get(/databases/$(database)/documents/accessRequests/$(request.auth.uid)).data.status == 'approved');
+    }
+
+    // « Connecté » signifie désormais : connecté ET autorisé à utiliser le site
     function signedIn() {
-      return request.auth != null;
+      return request.auth != null && approved();
     }
 
     // p = données du document projet
@@ -29,7 +44,24 @@ service cloud.firestore {
         && (!('discordInvite' in p)
             || (p.discordInvite is string
                 && (p.discordInvite == ''
-                    || p.discordInvite.matches('https://(discord[.]gg|discord[.]com/invite)/[A-Za-z0-9-]+'))));
+                    || p.discordInvite.matches('https://(discord[.]gg|discord[.]com/invite)/[A-Za-z0-9-]+'))))
+        && (!('roles' in p) || (p.roles is map && p.roles.size() <= 20))
+        && (!('memberRoles' in p) || p.memberRoles is map);
+    }
+
+    // Rôles de projet (définis par le propriétaire) portés par l'utilisateur courant
+    function myRoles(p) {
+      return p.get('memberRoles', {}).get(request.auth.uid, []);
+    }
+
+    // Fiche publique d'un membre copiée dans le projet
+    function infoOk(info) {
+      return info.keys().hasOnly(['name', 'email', 'photoURL', 'emoji', 'color'])
+        && info.email == request.auth.token.email
+        && info.name is string && info.name.size() <= 100
+        && info.get('photoURL', '') is string && info.get('photoURL', '').size() <= 600
+        && info.get('emoji', '') is string && info.get('emoji', '').size() <= 8
+        && info.get('color', '') is string && info.get('color', '').size() <= 9;
     }
 
     function projectData(pid) {
@@ -61,9 +93,7 @@ service cloud.firestore {
         && uid in nw.memberUids
         && old.memberUids.toSet().difference(nw.memberUids.toSet()).size() == 0
         && nw.memberInfo.diff(old.get('memberInfo', {})).affectedKeys().hasOnly([uid])
-        && nw.memberInfo[uid].keys().hasOnly(['name', 'email', 'photoURL'])
-        && nw.memberInfo[uid].email == request.auth.token.email
-        && nw.memberInfo[uid].name is string && nw.memberInfo[uid].name.size() <= 100;
+        && infoOk(nw.memberInfo[uid]);
     }
 
     // Un membre (non propriétaire) se retire lui-même du projet
@@ -76,6 +106,25 @@ service cloud.firestore {
         && nw.memberUids.size() == old.memberUids.size() - 1
         && (!('memberInfo' in old)
             || nw.get('memberInfo', {}).diff(old.memberInfo).affectedKeys().hasOnly([uid]));
+    }
+
+    // ---------- Demandes d'accès au site ----------
+    // Toute personne connectée avec Google crée sa demande ; seul l'administrateur l'approuve ou la refuse.
+    match /accessRequests/{uid} {
+      allow get: if request.auth != null && (request.auth.uid == uid || isSiteAdmin());
+      allow list: if isSiteAdmin();
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['email', 'name', 'photoURL', 'status', 'requestedAt'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.photoURL is string && request.resource.data.photoURL.size() <= 600
+        && request.resource.data.requestedAt == request.time;
+      allow update: if isSiteAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedAt'])
+        && request.resource.data.status in ['pending', 'approved', 'denied'];
+      allow delete: if isSiteAdmin();
     }
 
     // ---------- Utilisateurs ----------
@@ -152,9 +201,40 @@ service cloud.firestore {
           && leaveOk(resource.data, request.resource.data))
         ||
         // 4. Une personne invitée rejoint le projet
-        joinOk(pid, resource.data, request.resource.data);
+        joinOk(pid, resource.data, request.resource.data)
+        ||
+        // 5. Un membre met à jour sa propre fiche (pseudo, avatar)
+        (isMember(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberInfo', 'updatedAt'])
+          && request.resource.data.memberInfo.diff(resource.data.get('memberInfo', {})).affectedKeys().hasOnly([request.auth.uid])
+          && request.auth.uid in request.resource.data.memberInfo
+          && infoOk(request.resource.data.memberInfo[request.auth.uid]));
 
       allow delete: if isOwner(resource.data);
+
+      // ---------- Zones de modification (utilisées par nodes et links) ----------
+      function nodePath(id) {
+        return /databases/$(database)/documents/projects/$(pid)/nodes/$(id);
+      }
+
+      // Zone de modification d'un nœud placé sous parentId (état après l'écriture groupée)
+      function guardUnder(parentId) {
+        return parentId == null ? null
+          : (getAfter(nodePath(parentId)).data.get('editRestricted', false)
+              ? parentId
+              : getAfter(nodePath(parentId)).data.get('guard', null));
+      }
+
+      // Puis-je écrire dans cette zone ? (null = zone sans restriction : tous les éditeurs)
+      function mayWrite(p, g) {
+        return g == null
+          ? canEdit(p)
+          : (isOwner(p)
+              || (isMember(p)
+                  && (request.auth.uid in get(nodePath(g)).data.get('editUids', [])
+                      || myRoles(p).hasAny(get(nodePath(g)).data.get('editRoles', [])))));
+      }
+
 
       // ---------- Invitations (le jeton secret est l'identifiant du document) ----------
       match /invites/{iid} {
@@ -190,6 +270,9 @@ service cloud.firestore {
       }
 
       // ---------- Arborescence : structure (visible de tous les membres) ----------
+      // Chaque nœud porte un champ « guard » : la branche à modification restreinte (editRestricted)
+      // la plus proche au-dessus de lui (ou lui-même pour ses enfants), ou null.
+      // Dans une zone restreinte, seuls le propriétaire et les personnes/rôles listés peuvent modifier.
       match /nodes/{nid} {
         function validNode(n, p) {
           return n.type in ['branch', 'link']
@@ -205,29 +288,74 @@ service cloud.firestore {
                     && n.get('url', '') == ''
                     && n.allowedUids is list
                     && n.allowedUids.size() <= 50
-                    && n.allowedUids.toSet().difference(p.memberUids.toSet()).size() == 0));
+                    && n.allowedUids.toSet().difference(p.memberUids.toSet()).size() == 0
+                    && n.get('allowedRoles', []) is list
+                    && n.get('allowedRoles', []).size() <= 20
+                    && n.get('allowedRoles', []).toSet().difference(p.get('roles', {}).keys().toSet()).size() == 0))
+            && n.get('editRestricted', false) is bool
+            && (!n.get('editRestricted', false)
+                || (n.type == 'branch'
+                    && n.get('editUids', []) is list
+                    && n.get('editUids', []).size() <= 50
+                    && n.get('editUids', []).toSet().difference(p.memberUids.toSet()).size() == 0
+                    && n.get('editRoles', []) is list
+                    && n.get('editRoles', []).size() <= 20
+                    && n.get('editRoles', []).toSet().difference(p.get('roles', {}).keys().toSet()).size() == 0))
+            && (n.get('guard', null) == null || n.guard is string);
+        }
+
+        function nodeCreateOk(p, n) {
+          let g = guardUnder(n.parentId);
+          return validNode(n, p)
+            && n.get('createdBy', '') == request.auth.uid
+            && n.get('guard', null) == g
+            && mayWrite(p, g)
+            && (isOwner(p)
+                || (!n.get('editRestricted', false) && !('editUids' in n) && !('editRoles' in n)));
+        }
+
+        function nodeUpdateOk(p, old, n) {
+          let changed = n.diff(old).affectedKeys();
+          return validNode(n, p)
+            && n.get('createdBy', '') == old.get('createdBy', '')
+            && n.type == old.type
+            && (
+              // A. Le propriétaire modifie tout
+              isOwner(p)
+              ||
+              // B. Réordonner : seul l'ordre change
+              (changed.hasOnly(['order', 'updatedAt']) && mayWrite(p, old.get('guard', null)))
+              ||
+              // C. Mise en conformité de la zone (propagation d'une restriction faite plus haut)
+              (changed.hasOnly(['guard', 'updatedAt'])
+                && isMember(p)
+                && n.get('guard', null) == guardUnder(old.parentId))
+              ||
+              // D. Modification normale (y compris déplacement vers une zone où j'ai le droit d'écrire)
+              (mayWrite(p, old.get('guard', null))
+                && mayWrite(p, n.get('guard', null))
+                && n.get('guard', null) == guardUnder(n.parentId)
+                && !old.get('editRestricted', false)
+                && !n.get('editRestricted', false)
+                && !('editUids' in n) && !('editRoles' in n)
+                && ((!old.get('restricted', false) && !n.get('restricted', false))
+                    || old.get('createdBy', '') == request.auth.uid))
+            );
         }
 
         allow read: if isMember(projectData(pid));
 
-        allow create: if canEdit(projectData(pid))
-          && validNode(request.resource.data, projectData(pid))
-          && request.resource.data.get('createdBy', '') == request.auth.uid;
+        allow create: if nodeCreateOk(projectData(pid), request.resource.data);
 
-        // Un élément restreint n'est modifiable que par son créateur ou le propriétaire
-        // (les autres éditeurs peuvent seulement le déplacer dans l'ordre).
-        allow update: if canEdit(projectData(pid))
-          && validNode(request.resource.data, projectData(pid))
-          && request.resource.data.get('createdBy', '') == resource.data.get('createdBy', '')
-          && ((!resource.data.get('restricted', false) && !request.resource.data.get('restricted', false))
-              || isOwner(projectData(pid))
-              || resource.data.get('createdBy', '') == request.auth.uid
-              || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['order']));
+        allow update: if nodeUpdateOk(projectData(pid), resource.data, request.resource.data);
 
-        allow delete: if canEdit(projectData(pid))
+        // Un élément restreint n'est supprimable que par son créateur ou le propriétaire ;
+        // une branche à modification restreinte, que par le propriétaire.
+        allow delete: if mayWrite(projectData(pid), resource.data.get('guard', null))
           && (!resource.data.get('restricted', false)
               || isOwner(projectData(pid))
-              || resource.data.get('createdBy', '') == request.auth.uid);
+              || resource.data.get('createdBy', '') == request.auth.uid)
+          && (!resource.data.get('editRestricted', false) || isOwner(projectData(pid)));
       }
 
       // ---------- Arborescence : URL secrète des liens restreints ----------
@@ -236,6 +364,9 @@ service cloud.firestore {
           return l.url is string && l.url.size() <= 500 && l.url.matches('https?://.*')
             && l.allowedUids is list && l.allowedUids.size() <= 50
             && l.allowedUids.toSet().difference(p.memberUids.toSet()).size() == 0
+            && l.get('allowedRoles', []) is list
+            && l.get('allowedRoles', []).size() <= 20
+            && l.get('allowedRoles', []).toSet().difference(p.get('roles', {}).keys().toSet()).size() == 0
             && l.createdBy is string;
         }
 
@@ -244,22 +375,33 @@ service cloud.firestore {
                    .get('createdBy', '') == request.auth.uid;
         }
 
-        // Lisible uniquement par les personnes choisies et le propriétaire du projet
-        allow read: if isMember(projectData(pid))
-          && (isOwner(projectData(pid)) || request.auth.uid in resource.data.allowedUids);
+        // Zone de modification du nœud correspondant (état après écriture groupée)
+        function nodeGuardAfter(projId, nodeId) {
+          return getAfter(/databases/$(database)/documents/projects/$(projId)/nodes/$(nodeId)).data.get('guard', null);
+        }
 
-        allow create: if canEdit(projectData(pid))
-          && validLink(request.resource.data, projectData(pid))
+        function nodeGuard(projId, nodeId) {
+          return get(/databases/$(database)/documents/projects/$(projId)/nodes/$(nodeId)).data.get('guard', null);
+        }
+
+        // Lisible uniquement par les personnes choisies (nommément ou par rôle) et le propriétaire
+        allow read: if isMember(projectData(pid))
+          && (isOwner(projectData(pid))
+              || request.auth.uid in resource.data.allowedUids
+              || myRoles(projectData(pid)).hasAny(resource.data.get('allowedRoles', [])));
+
+        allow create: if validLink(request.resource.data, projectData(pid))
+          && mayWrite(projectData(pid), nodeGuardAfter(pid, nid))
           && request.resource.data.createdBy == request.auth.uid;
 
-        allow update: if canEdit(projectData(pid))
-          && validLink(request.resource.data, projectData(pid))
+        allow update: if validLink(request.resource.data, projectData(pid))
+          && mayWrite(projectData(pid), nodeGuardAfter(pid, nid))
           && request.resource.data.createdBy == resource.data.createdBy
           && (isOwner(projectData(pid))
               || resource.data.createdBy == request.auth.uid
               || nodeCreator(pid, nid));
 
-        allow delete: if canEdit(projectData(pid))
+        allow delete: if mayWrite(projectData(pid), nodeGuard(pid, nid))
           && (isOwner(projectData(pid))
               || resource.data.createdBy == request.auth.uid
               || nodeCreator(pid, nid));

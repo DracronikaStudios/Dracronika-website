@@ -17,8 +17,11 @@
                 Dracronika Studio
             </a>
             <div class="d-flex align-items-center gap-3">
-                <span id="user-name" class="small text-body-secondary d-none d-sm-inline"></span>
-                <img id="user-photo" class="rounded-circle d-none" width="32" height="32" alt="" referrerpolicy="no-referrer" />
+                <a id="admin-link" class="btn btn-outline-warning btn-sm d-none" href="admin.html">Administration</a>
+                <a id="user-chip" class="d-flex align-items-center gap-2 text-decoration-none text-body-secondary" href="profile.html">
+                    <span id="user-name" class="small d-none d-sm-inline"></span>
+                    <span id="user-avatar" class="d-inline-flex"></span>
+                </a>
                 <button id="btn-logout" class="btn btn-outline-secondary btn-sm" type="button">Déconnexion</button>
             </div>
         </div>
@@ -152,6 +155,17 @@
                     <ul id="share-members" class="list-group mb-4"></ul>
 
                     <section id="share-owner-section" class="d-none">
+                        <h3 class="h6">Rôles du projet</h3>
+                        <p class="small text-body-secondary">
+                            Créez des rôles (Artiste, Musicien…), attribuez-les aux membres avec les pastilles ci-dessus,
+                            puis utilisez-les pour restreindre l'accès à un lien ou la modification d'une branche.
+                        </p>
+                        <form id="form-role" class="input-group input-group-sm mb-2">
+                            <input id="role-name" class="form-control" maxlength="30" placeholder="Nom du nouveau rôle" required />
+                            <button class="btn btn-outline-primary" type="submit">Ajouter le rôle</button>
+                        </form>
+                        <ul id="share-roles" class="list-group mb-4"></ul>
+
                         <h3 class="h6">Inviter des personnes</h3>
                         <p class="small text-body-secondary">
                             Créez un lien d'invitation : la personne se connecte avec Google, ouvre le lien et rejoint le projet.
@@ -226,6 +240,24 @@
                                 Les autres membres verront un cadenas, sans le lien. Vous y avez toujours accès.
                             </p>
                             <div id="n-allowed-list" class="vstack gap-1"></div>
+                            <div class="small fw-semibold mt-2">Rôles autorisés</div>
+                            <div id="n-allowed-roles" class="vstack gap-1"></div>
+                        </div>
+                    </div>
+                    <div class="mb-3 d-none" id="n-edit-group">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" role="switch" id="n-edit-restricted" />
+                            <label class="form-check-label" for="n-edit-restricted">✏️ Limiter la modification de cette branche</label>
+                        </div>
+                        <div id="n-edit-box" class="mt-2 d-none">
+                            <p class="small text-body-secondary mb-2">
+                                Seuls vous et les personnes ou rôles cochés pourront modifier cette branche, ses sous-branches
+                                et leur contenu (même des lecteurs). Les autres membres pourront toujours la consulter.
+                            </p>
+                            <div class="small fw-semibold">Personnes</div>
+                            <div id="n-edit-members" class="vstack gap-1 mb-2"></div>
+                            <div class="small fw-semibold">Rôles</div>
+                            <div id="n-edit-roles" class="vstack gap-1"></div>
                         </div>
                     </div>
                     <div class="mb-3">

@@ -15,6 +15,7 @@ import {
     serverTimestamp,
 } from "./firebase.js";
 import { commitBatches, userInfo, normalizeDiscordInvite } from "./tools.js";
+import { startSession } from "./session.js";
 
 const $ = (id) => document.getElementById(id);
 const projectsEl = $("projects");
@@ -60,12 +61,9 @@ const ROLE_LABELS = { owner: "Propriétaire", editor: "Éditeur", viewer: "Lecte
 const ROLE_BADGES = { owner: "text-bg-warning", editor: "text-bg-info", viewer: "text-bg-secondary" };
 
 async function start(user) {
-    // Affichage de l'utilisateur
-    $("user-name").textContent = user.displayName || user.email || "";
-    if (user.photoURL) {
-        $("user-photo").src = user.photoURL;
-        $("user-photo").classList.remove("d-none");
-    }
+    // Accès autorisé ? + affichage de l'utilisateur (pseudo, avatar) dans la barre de navigation
+    const session = await startSession(user);
+    if (!session) return;
     $("btn-logout").addEventListener("click", () => signOut(auth));
 
     // Fiche utilisateur (servira à afficher les noms des membres d'un projet partagé)

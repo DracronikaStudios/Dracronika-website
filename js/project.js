@@ -11,7 +11,8 @@ import {
     writeBatch,
     setDoc,
 } from "./firebase.js";
-import { deleteField, getDoc } from "./firebase-extra.js";
+import { deleteField, getDoc, arrayUnion, arrayRemove } from "./firebase-extra.js";
+import { startSession } from "./session.js";
 import { renderMindMap, ROOT_ID } from "./mindmap.js";
 import { initDiscord } from "./discord.js";
 import {
@@ -100,12 +101,10 @@ function showError(message) {
     $("page-error").classList.remove("d-none");
 }
 
-function start() {
-    $("user-name").textContent = user.displayName || user.email || "";
-    if (user.photoURL) {
-        $("user-photo").src = user.photoURL;
-        $("user-photo").classList.remove("d-none");
-    }
+async function start() {
+    // Accès autorisé ? + pseudo/avatar dans la barre de navigation
+    const session = await startSession(user);
+    if (!session) return;
     $("btn-logout").addEventListener("click", () => signOut(auth));
 
     share = initShare({
@@ -152,6 +151,7 @@ function start() {
             renderHeader();
             syncLinkSubs();
             renderTree();
+            scheduleMaintenance();
             share.refresh();
             discord.refresh();
         },
@@ -166,6 +166,7 @@ function start() {
             nodes = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
             syncLinkSubs();
             renderTree();
+            scheduleMaintenance();
         },
         (err) => {
             if (!fatal && !leaving) showError("Impossible de charger l'arborescence : " + err.message);
@@ -257,8 +258,15 @@ function setupProjectModal() {
 // ---------- Liens restreints ----------
 // Un nœud restreint contient seulement le libellé et la liste des personnes autorisées (allowedUids).
 // Son URL est dans projects/{id}/links/{nodeId}, lisible uniquement par ces personnes et le propriétaire.
+const myRoleIds = () => project?.memberRoles?.[user.uid] || [];
+const roleName = (rid) => project?.roles?.[rid]?.name || "rôle supprimé";
+
 function hasAccess(n) {
-    return role === "owner" || (n.allowedUids || []).includes(user.uid);
+    return (
+        role === "owner" ||
+        (n.allowedUids || []).includes(user.uid) ||
+        (n.allowedRoles || []).some((r) => myRoleIds().includes(r))
+    );
 }
 
 function syncLinkSubs() {
@@ -299,15 +307,55 @@ function syncLinkSubs() {
 }
 
 function allowedNames(n) {
-    return (n.allowedUids || []).map((uid) => personName(project?.memberInfo?.[uid], uid));
+    return [
+        ...(n.allowedUids || []).map((uid) => personName(project?.memberInfo?.[uid], uid)),
+        ...(n.allowedRoles || []).map((rid) => "🏷️ " + roleName(rid)),
+    ];
+}
+
+// ---------- Zones de modification ----------
+// Une branche « à modification restreinte » (editRestricted) ne peut être modifiée, avec tout ce qu'elle contient,
+// que par le propriétaire et les personnes / rôles listés. Chaque nœud mémorise sa zone dans « guard ».
+let byId = new Map();
+
+// Zone dans laquelle se trouvent les enfants de ce parent (valeur enregistrée dans leur champ guard)
+function childZone(parentId) {
+    if (!parentId) return null;
+    const p = byId.get(parentId);
+    if (!p) return null;
+    return p.editRestricted ? p.id : p.guard ?? null;
+}
+
+function mayWriteZone(zone) {
+    if (!zone) return canEdit;
+    if (role === "owner") return true;
+    const g = byId.get(zone);
+    if (!g) return false;
+    return (g.editUids || []).includes(user.uid) || (g.editRoles || []).some((r) => myRoleIds().includes(r));
 }
 
 function canManage(n) {
-    return canEdit && (!n.restricted || role === "owner" || n.createdBy === user.uid);
+    return (
+        mayWriteZone(n.guard ?? null) &&
+        (!n.restricted || role === "owner" || n.createdBy === user.uid) &&
+        (!n.editRestricted || role === "owner")
+    );
+}
+
+function canAddUnder(n) {
+    return n.type === "branch" && mayWriteZone(childZone(n.id));
+}
+
+function editNames(n) {
+    return [
+        ...(n.editUids || []).map((uid) => personName(project?.memberInfo?.[uid], uid)),
+        ...(n.editRoles || []).map((rid) => "🏷️ " + roleName(rid)),
+    ];
 }
 
 // ---------- Arborescence ----------
 function buildIndex() {
+    byId = new Map(nodes.map((n) => [n.id, n]));
     const ids = new Set(nodes.map((n) => n.id));
     const byParent = new Map();
     for (const n of nodes) {
@@ -446,14 +494,26 @@ function buildItem(n, parentKey, i, total) {
         appendLinkContent(row, n);
     }
 
-    if (canEdit) {
+    if (isBranch && n.editRestricted) {
+        const names = editNames(n);
+        const badge = el("span", "badge text-bg-dark border", "✏️ restreint");
+        badge.title = "Modification réservée à : " + (names.length ? names.join(", ") : "le propriétaire");
+        row.append(badge);
+    }
+
+    const reorder = mayWriteZone(n.guard ?? null);
+    const addHere = isBranch && canAddUnder(n);
+    const manage = canManage(n);
+    if (reorder || addHere || manage) {
         const actions = el("span", "tree-actions ms-auto d-flex gap-1");
-        if (isBranch) actions.append(addMenu(n.id));
-        actions.append(
-            iconButton("↑", "Monter", () => moveNode(n, parentKey, -1), i === 0),
-            iconButton("↓", "Descendre", () => moveNode(n, parentKey, +1), i === total - 1)
-        );
-        if (canManage(n)) {
+        if (addHere) actions.append(addMenu(n.id));
+        if (reorder) {
+            actions.append(
+                iconButton("↑", "Monter", () => moveNode(n, parentKey, -1), i === 0),
+                iconButton("↓", "Descendre", () => moveNode(n, parentKey, +1), i === total - 1)
+            );
+        }
+        if (manage) {
             actions.append(iconButton("✎", "Modifier", () => openNodeModal({ mode: "edit", type: n.type, node: n })));
         }
         row.append(actions);
@@ -685,15 +745,16 @@ function updateMapToolbar() {
         show("map-open", false);
     }
 
-    const isBranch = isRoot || node?.type === "branch";
-    show("map-add-branch", canEdit && isBranch);
-    show("map-add-link", canEdit && isBranch);
+    const canAdd = isRoot ? canEdit : !!node && canAddUnder(node);
+    show("map-add-branch", canAdd);
+    show("map-add-link", canAdd);
     show("map-edit", !!node && canManage(node));
 
     const siblings = node ? index.get(parentKeyOf(node)) ?? [] : [];
     const pos = siblings.findIndex((s) => s.id === node?.id);
-    show("map-up", canEdit && !!node);
-    show("map-down", canEdit && !!node);
+    const reorder = !!node && mayWriteZone(node.guard ?? null);
+    show("map-up", reorder);
+    show("map-down", reorder);
     $("map-up").disabled = pos <= 0;
     $("map-down").disabled = pos < 0 || pos >= siblings.length - 1;
 
@@ -872,6 +933,10 @@ function populateParentSelect(selectedId, excludeId) {
         for (const n of index.get(parentKey) ?? []) {
             // On exclut le nœud édité (et donc tout son sous-arbre) : impossible de le placer dans lui-même.
             if (n.type !== "branch" || n.id === excludeId) continue;
+            if (n.id !== selectedId && !mayWriteZone(childZone(n.id))) {
+                walk(n.id, depth + 1);
+                continue;
+            }
             const opt = el("option", "", "\u00A0\u00A0".repeat(depth) + "📁 " + n.label);
             opt.value = n.id;
             select.append(opt);
@@ -927,6 +992,37 @@ function readAllowed(forcedUid) {
     return [...set].filter((uid) => (project.memberUids || []).includes(uid));
 }
 
+// Liste de cases à cocher générique (rôles, personnes)
+function fillChecklist(box, items, selected, emptyText) {
+    box.replaceChildren();
+    if (!items.length) {
+        box.append(el("p", "small text-body-secondary mb-0", emptyText));
+        return;
+    }
+    for (const item of items) {
+        const wrap = el("div", "form-check");
+        const input = el("input", "form-check-input");
+        input.type = "checkbox";
+        input.value = item.value;
+        input.id = `${box.id}-${item.value}`;
+        input.checked = selected.has(item.value);
+        const label = el("label", "form-check-label", item.label);
+        label.htmlFor = input.id;
+        wrap.append(input, label);
+        box.append(wrap);
+    }
+}
+
+const readChecklist = (box) => [...box.querySelectorAll("input:checked")].map((i) => i.value);
+
+function roleItems() {
+    return Object.entries(project.roles || {})
+        .map(([value, r]) => ({ value, label: "🏷️ " + (r.name || value) }))
+        .sort((a, b) => a.label.localeCompare(b.label, "fr"));
+}
+
+const NO_ROLES = "Aucun rôle défini : créez-en dans « Membres et partage ».";
+
 function openNodeModal({ mode, type, parentId = null, node = null }) {
     const isLink = type === "link";
     const canToggle = isLink && (mode === "create" || role === "owner" || node.createdBy === user.uid);
@@ -949,7 +1045,29 @@ function openNodeModal({ mode, type, parentId = null, node = null }) {
     $("n-restrict-group").classList.toggle("d-none", !canToggle);
     $("n-restricted").checked = !!node?.restricted;
     $("n-allowed-box").classList.toggle("d-none", !$("n-restricted").checked);
-    if (canToggle) populateAllowed(node, forcedUid);
+    if (canToggle) {
+        populateAllowed(node, forcedUid);
+        fillChecklist($("n-allowed-roles"), roleItems(), new Set(node?.allowedRoles || []), NO_ROLES);
+    }
+
+    // Droits de modification par branche : propriétaire uniquement
+    const showEdit = role === "owner" && type === "branch";
+    $("n-edit-group").classList.toggle("d-none", !showEdit);
+    if (showEdit) {
+        $("n-edit-restricted").checked = !!node?.editRestricted;
+        $("n-edit-box").classList.toggle("d-none", !$("n-edit-restricted").checked);
+        const others = (project.memberUids || []).filter((uid) => uid !== user.uid);
+        fillChecklist(
+            $("n-edit-members"),
+            others.map((uid) => ({
+                value: uid,
+                label: `${personName(project.memberInfo?.[uid], uid)} (${ROLE_LABELS[project.members?.[uid]] || "Membre"})`,
+            })),
+            new Set(node?.editUids || []),
+            "Aucun autre membre pour l'instant."
+        );
+        fillChecklist($("n-edit-roles"), roleItems(), new Set(node?.editRoles || []), NO_ROLES);
+    }
 
     populateParentSelect(mode === "edit" ? node.parentId ?? null : parentId, node?.id);
     bootstrap.Modal.getOrCreateInstance($("modal-node")).show();
@@ -966,6 +1084,9 @@ function setupNodeModal() {
 
     $("n-restricted").addEventListener("change", () => {
         $("n-allowed-box").classList.toggle("d-none", !$("n-restricted").checked);
+    });
+    $("n-edit-restricted").addEventListener("change", () => {
+        $("n-edit-box").classList.toggle("d-none", !$("n-edit-restricted").checked);
     });
 
     $("form-node").addEventListener("submit", async (e) => {
@@ -987,6 +1108,11 @@ function setupNodeModal() {
         const wasRestricted = !!node?.restricted;
         const restricted = isLink && (canToggle ? $("n-restricted").checked : wasRestricted);
         const allowed = restricted ? readAllowed(forcedUid) : [];
+        const allowedRoles = restricted && canToggle ? readChecklist($("n-allowed-roles")) : restricted ? node?.allowedRoles || [] : [];
+        const ownerBranch = role === "owner" && type === "branch";
+        const editRestricted = ownerBranch ? $("n-edit-restricted").checked : false;
+        const editUids = editRestricted ? readChecklist($("n-edit-members")) : [];
+        const editRoles = editRestricted ? readChecklist($("n-edit-roles")) : [];
 
         if (mode === "edit" && wasRestricted && !linkUrls.has(node.id)) {
             return fail("Le lien restreint est encore en cours de chargement, réessayez dans un instant.");
@@ -1007,22 +1133,43 @@ function setupNodeModal() {
                     parentId,
                     order: nextOrder(parentId),
                     restricted,
+                    guard: childZone(parentId),
                     createdBy: user.uid,
                     createdAt: serverTimestamp(),
                     updatedAt: serverTimestamp(),
                 };
-                if (restricted) data.allowedUids = allowed;
+                if (restricted) {
+                    data.allowedUids = allowed;
+                    data.allowedRoles = allowedRoles;
+                }
+                if (editRestricted) {
+                    data.editRestricted = true;
+                    data.editUids = editUids;
+                    data.editRoles = editRoles;
+                }
                 batch.set(ref, data);
                 if (restricted) {
                     batch.set(linkRef(ref.id), {
                         url,
                         allowedUids: allowed,
+                        allowedRoles,
                         createdBy: user.uid,
                         updatedAt: serverTimestamp(),
                     });
                 }
             } else {
-                const changes = { label, parentId, restricted, updatedAt: serverTimestamp() };
+                const changes = { label, parentId, restricted, guard: childZone(parentId), updatedAt: serverTimestamp() };
+                if (ownerBranch) {
+                    if (editRestricted) {
+                        changes.editRestricted = true;
+                        changes.editUids = editUids;
+                        changes.editRoles = editRoles;
+                    } else {
+                        changes.editRestricted = false;
+                        changes.editUids = deleteField();
+                        changes.editRoles = deleteField();
+                    }
+                }
                 if ((node.parentId ?? null) !== parentId) changes.order = nextOrder(parentId);
 
                 if (isLink) {
@@ -1031,21 +1178,26 @@ function setupNodeModal() {
                     } else if (!wasRestricted && restricted) {
                         changes.url = "";
                         changes.allowedUids = allowed;
+                        changes.allowedRoles = allowedRoles;
                         batch.set(linkRef(node.id), {
                             url,
                             allowedUids: allowed,
+                            allowedRoles,
                             createdBy: user.uid,
                             updatedAt: serverTimestamp(),
                         });
                     } else if (wasRestricted && !restricted) {
                         changes.url = url;
                         changes.allowedUids = deleteField();
+                        changes.allowedRoles = deleteField();
                         batch.delete(linkRef(node.id));
                     } else {
                         changes.allowedUids = allowed;
+                        changes.allowedRoles = allowedRoles;
                         batch.update(linkRef(node.id), {
                             url,
                             allowedUids: allowed,
+                            allowedRoles,
                             updatedAt: serverTimestamp(),
                         });
                     }
@@ -1095,4 +1247,89 @@ function setupNodeModal() {
             );
         }
     });
+}
+
+// ---------- Entretien de l'arborescence ----------
+// 1. Le propriétaire retire des nœuds les personnes et rôles qui n'existent plus (membre retiré, rôle supprimé).
+// 2. Chaque membre remet à jour le champ « guard » des nœuds dont la zone de modification a changé
+//    (restriction ajoutée ou retirée plus haut, branche déplacée).
+let maintainTimer = null;
+let maintainSig = "";
+
+function scheduleMaintenance() {
+    clearTimeout(maintainTimer);
+    maintainTimer = setTimeout(maintainTree, 500);
+}
+
+function expectedGuard(n) {
+    let id = n.parentId ?? null;
+    const seen = new Set();
+    while (id && !seen.has(id)) {
+        seen.add(id);
+        const p = byId.get(id);
+        if (!p) return null;
+        if (p.editRestricted) return id;
+        id = p.parentId ?? null;
+    }
+    return null;
+}
+
+const depthOf = (n) => {
+    let d = 0;
+    let id = n.parentId ?? null;
+    const seen = new Set();
+    while (id && byId.has(id) && !seen.has(id)) {
+        seen.add(id);
+        d++;
+        id = byId.get(id).parentId ?? null;
+    }
+    return d;
+};
+
+async function maintainTree() {
+    if (!project || !user || leaving || fatal || !nodes.length) return;
+    byId = new Map(nodes.map((n) => [n.id, n]));
+
+    const ops = [];
+    const sig = [];
+
+    if (role === "owner") {
+        const uids = new Set(project.memberUids || []);
+        const roles = new Set(Object.keys(project.roles || {}));
+        for (const n of nodes) {
+            const fix = {};
+            for (const [field, valid] of [["allowedUids", uids], ["allowedRoles", roles], ["editUids", uids], ["editRoles", roles]]) {
+                const list = n[field];
+                if (Array.isArray(list) && list.some((v) => !valid.has(v))) fix[field] = list.filter((v) => valid.has(v));
+            }
+            if (!Object.keys(fix).length) continue;
+            sig.push("s:" + n.id + JSON.stringify(fix));
+            ops.push((batch) => batch.update(nodeRef(n.id), { ...fix, updatedAt: serverTimestamp() }));
+            if (n.restricted && (fix.allowedUids || fix.allowedRoles)) {
+                const linkFix = {};
+                if (fix.allowedUids) linkFix.allowedUids = fix.allowedUids;
+                if (fix.allowedRoles) linkFix.allowedRoles = fix.allowedRoles;
+                ops.push((batch) => batch.update(linkRef(n.id), { ...linkFix, updatedAt: serverTimestamp() }));
+            }
+        }
+    }
+
+    const wrong = nodes
+        .filter((n) => (n.guard ?? null) !== expectedGuard(n))
+        .sort((a, b) => depthOf(a) - depthOf(b));
+    for (const n of wrong) {
+        const guard = expectedGuard(n);
+        sig.push(`g:${n.id}:${guard}`);
+        ops.push((batch) => batch.update(nodeRef(n.id), { guard, updatedAt: serverTimestamp() }));
+    }
+
+    const signature = sig.join("|");
+    if (!ops.length || signature === maintainSig) return;
+    maintainSig = signature;
+    try {
+        // Petits paquets : les règles de sécurité consultent plusieurs documents par écriture.
+        await commitBatches(ops, 8);
+    } catch (err) {
+        console.warn("Entretien de l'arborescence impossible :", err.code || err.message);
+    }
 }

@@ -9,6 +9,7 @@ import {
 } from "./firebase.js";
 import { getDoc, arrayUnion } from "./firebase-extra.js";
 import { ROLE_LABELS, userInfo } from "./tools.js";
+import { startSession } from "./session.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -44,6 +45,8 @@ onAuthStateChanged(auth, (user) => {
 });
 
 async function start(user) {
+    // Le compte doit avoir été autorisé par l'administrateur avant de pouvoir rejoindre un projet
+    if (!(await startSession(user))) return;
     if (!projectId || !token) {
         show("Lien d'invitation incomplet.");
         return;

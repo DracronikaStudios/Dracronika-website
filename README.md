@@ -82,3 +82,18 @@ firestore.rules       Règles de sécurité Firestore
 - `projects/{pid}` (champs Discord) : `discordInvite` (saisi par le propriétaire), `discordGuildId`, `discordGuildName`, `discordStatus`, `discordBotInviteUrl` (écrits par le bot)
 - `discordLinks/{uid}`, `discordAccess/{uid}`, `discordLinkCodes/{code}`, `discordSync/{uid}` : liaison de compte (voir les règles)
 - `users/{uid}.prefs.view` : affichage choisi (`mindmap` ou `list`)
+
+## Accès au site, profils, rôles et droits par branche
+
+- **Accès** : toute personne qui se connecte avec Google crée une demande d'accès (« en attente »). Le compte administrateur
+  (`magic.evil75@gmail.com`, aussi écrit dans `firestore.rules` et `js/session.js`) l'approuve ou la refuse depuis `admin.html`.
+  Les règles Firestore bloquent tout compte non approuvé. Les personnes déjà membres de projets doivent donc être approuvées une fois.
+- **Profil** (`profile.html`) : pseudo affiché et avatar (photo du compte Google, ou emoji sur fond de couleur).
+  Le survol du pseudo / de la photo dans la barre du haut indique le compte connecté.
+- **Rôles** : le propriétaire les crée dans « Membres et partage », les attribue aux membres, puis les utilise pour restreindre un lien
+  (en plus du choix membre par membre) ou la modification d'une branche.
+- **Droits de modification par branche** (propriétaire, fenêtre « Modifier la branche ») : « Limiter la modification de cette branche ».
+  Seuls le propriétaire et les personnes / rôles cochés (même lecteurs) modifient alors la branche, ses sous-branches et leur contenu.
+  Les branches sans restriction gardent le fonctionnement habituel (tous les éditeurs).
+
+Après mise à jour, **republiez `firestore.rules`** (Firebase → Firestore → Règles → Publier).
