@@ -21,7 +21,7 @@ import {
 } from "./tools.js";
 
 const $ = (id) => document.getElementById(id);
-const ROLE_ORDER = { owner: 0, editor: 1, viewer: 2 };
+const ROLE_ORDER = { owner: 0, admin: 1, editor: 2, viewer: 3 };
 
 const avatar = (info, uid) => makeAvatar(info, uid, 36);
 
@@ -145,6 +145,7 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
     function renderMembers() {
         const project = getProject();
         const isOwner = getRole() === "owner";
+        const isManager = isOwner || getRole() === "admin"; // peut gérer rôles du projet et invitations
         const infos = project.memberInfo || {};
         const uids = [...(project.memberUids || [])];
         uids.sort(
@@ -170,16 +171,16 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
             // Rôles du projet : pastilles à cocher pour le propriétaire, simple affichage pour les autres
             const allRoles = sortedRoles();
             const mine = project.memberRoles?.[uid] || [];
-            if (allRoles.length && (isOwner || mine.length)) {
+            if (allRoles.length && (isManager || mine.length)) {
                 const chips = el("div", "d-flex flex-wrap gap-1 w-100 ps-5 ms-2");
                 chips.style.order = "10";
                 for (const r of allRoles) {
                     const has = mine.includes(r.id);
-                    if (!isOwner && !has) continue;
+                    if (!isManager && !has) continue;
                     const chip = el("button", "btn btn-sm py-0 " + (has ? "btn-info" : "btn-outline-secondary"), r.name);
                     chip.type = "button";
-                    chip.disabled = !isOwner;
-                    chip.title = isOwner ? (has ? "Retirer ce rôle" : "Donner ce rôle") : "";
+                    chip.disabled = !isManager;
+                    chip.title = isManager ? (has ? "Retirer ce rôle" : "Donner ce rôle") : "";
                     chip.addEventListener("click", async () => {
                         clearMessages();
                         try {
@@ -198,7 +199,7 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
 
             if (isOwner && memberRole !== "owner") {
                 const select = el("select", "form-select form-select-sm w-auto");
-                for (const r of ["editor", "viewer"]) {
+                for (const r of ["admin", "editor", "viewer"]) {
                     const opt = el("option", "", ROLE_LABELS[r]);
                     opt.value = r;
                     select.append(opt);
@@ -299,6 +300,35 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
         }
     }
 
+    // Option « Administrateur » (propriétaire seulement) et rôles du projet attribués à l'arrivée
+    function renderInviteForm(isOwner) {
+        const select = $("invite-role");
+        const hasAdmin = [...select.options].some((o) => o.value === "admin");
+        if (isOwner && !hasAdmin) {
+            const opt = el("option", "", ROLE_LABELS.admin);
+            opt.value = "admin";
+            select.prepend(opt);
+            select.value = "editor";
+        }
+        const box = $("invite-roles");
+        const checked = new Set([...box.querySelectorAll("input:checked")].map((i) => i.value));
+        box.replaceChildren();
+        const roles = sortedRoles();
+        $("invite-roles-group").classList.toggle("d-none", roles.length === 0);
+        for (const r of roles) {
+            const wrap = el("div", "form-check form-check-inline");
+            const input = el("input", "form-check-input");
+            input.type = "checkbox";
+            input.value = r.id;
+            input.id = "invite-role-" + r.id;
+            input.checked = checked.has(r.id);
+            const label = el("label", "form-check-label small", r.name);
+            label.htmlFor = input.id;
+            wrap.append(input, label);
+            box.append(wrap);
+        }
+    }
+
     $("form-invite").addEventListener("submit", async (e) => {
         e.preventDefault();
         clearMessages();
@@ -318,6 +348,7 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
         try {
             await setDoc(doc(invitesCol, token), {
                 role,
+                projectRoles: [...$("invite-roles").querySelectorAll("input:checked")].map((i) => i.value),
                 email: email || null,
                 expiresAt: days ? Timestamp.fromMillis(Date.now() + days * 86400000) : null,
                 projectName: project.name,
@@ -353,12 +384,14 @@ export function initShare({ user, projectId, getProject, getRole, setLeaving }) 
         const project = getProject();
         if (!project) return;
         const isOwner = getRole() === "owner";
+        const isManager = isOwner || getRole() === "admin";
 
-        $("share-owner-section").classList.toggle("d-none", !isOwner);
+        $("share-owner-section").classList.toggle("d-none", !isManager);
         $("share-leave-section").classList.toggle("d-none", isOwner);
-        $("btn-share").textContent = isOwner ? "Membres et partage" : "Membres";
+        $("btn-share").textContent = isManager ? "Membres et partage" : "Membres";
+        renderInviteForm(isOwner);
 
-        if (isOwner && !invitesUnsub) {
+        if (isManager && !invitesUnsub) {
             invitesUnsub = onSnapshot(
                 invitesCol,
                 (snap) => {

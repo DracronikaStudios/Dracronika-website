@@ -86,7 +86,7 @@ firestore.rules       Règles de sécurité Firestore
 ## Accès au site, profils, rôles et droits par branche
 
 - **Accès** : toute personne qui se connecte avec Google crée une demande d'accès (« en attente »). Le compte administrateur
-  (`magic.evil75@gmail.com`, aussi écrit dans `firestore.rules` et `js/session.js`) l'approuve ou la refuse depuis `admin.html`.
+  (`magic.evil75@gmail.com`, aussi écrit dans `firestore.rules` et `js/session.js`) l'approuve ou la refuse depuis le bouton « Administration » (fenêtre, pastille rouge = demandes en attente).
   Les règles Firestore bloquent tout compte non approuvé. Les personnes déjà membres de projets doivent donc être approuvées une fois.
 - **Profil** (fenêtre ouverte en cliquant sur votre pseudo / photo, sans quitter la page) : pseudo affiché et avatar (photo du compte Google, ou emoji sur fond de couleur).
   Le survol du pseudo / de la photo dans la barre du haut indique le compte connecté.
@@ -97,3 +97,9 @@ firestore.rules       Règles de sécurité Firestore
   Les branches sans restriction gardent le fonctionnement habituel (tous les éditeurs).
 
 Après mise à jour, **republiez `firestore.rules`** (Firebase → Firestore → Règles → Publier).
+
+### Compléments
+- **Rôle « Administrateur »** d'un projet (attribué par le propriétaire) : gère restrictions d'accès, droits par branche, rôles du projet et invitations ; ne supprime pas le projet et ne gère pas les niveaux d'accès des membres.
+- **Accès hérité** : un lien créé dans une branche à modification restreinte est restreint par défaut, avec le même accès que la branche (il suit ses changements) ; on peut le détacher ou l'ouvrir à tous lien par lien.
+- **Lien en lecture seule** : un second lien (Google Doc / Drive en lecture seule) visible de tous les membres, proposé à ceux qui n'ont pas accès au lien principal.
+- **Invitation directe** : depuis « Administration », bouton « Inviter dans un projet » sur un compte approuvé (niveau d'accès + rôles). La personne voit l'invitation sur « Mes projets ».

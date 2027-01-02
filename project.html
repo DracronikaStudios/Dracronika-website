@@ -17,7 +17,7 @@
                 Dracronika Studio
             </a>
             <div class="d-flex align-items-center gap-3">
-                <a id="admin-link" class="btn btn-outline-warning btn-sm d-none" href="admin.html">Administration</a>
+                <a id="admin-link" class="btn btn-outline-warning btn-sm d-none" href="#" title="Administration">Administration <span id="admin-badge" class="badge text-bg-danger d-none"></span></a>
                 <a id="user-chip" class="d-flex align-items-center gap-2 text-decoration-none text-body-secondary" href="#">
                     <span id="user-name" class="small d-none d-sm-inline"></span>
                     <span id="user-avatar" class="d-inline-flex"></span>
@@ -200,6 +200,10 @@
                                 <input id="invite-email" class="form-control form-control-sm" type="email"
                                        maxlength="200" placeholder="prenom@gmail.com" />
                             </div>
+                            <div class="col-12" id="invite-roles-group">
+                                <div class="small mb-1">Rôles du projet attribués à l'arrivée</div>
+                                <div id="invite-roles"></div>
+                            </div>
                             <div class="col-12 col-md-2 d-grid">
                                 <button id="btn-create-invite" class="btn btn-primary btn-sm" type="submit">Créer le lien</button>
                             </div>
@@ -236,6 +240,16 @@
                         <label for="n-url" class="form-label">URL *</label>
                         <input id="n-url" class="form-control" type="url" maxlength="500" placeholder="https://…" />
                     </div>
+                    <div class="mb-3" id="n-view-group">
+                        <label for="n-view-url" class="form-label">
+                            Lien en lecture seule <span class="text-body-secondary">(facultatif)</span>
+                        </label>
+                        <input id="n-view-url" class="form-control" type="url" maxlength="500"
+                               placeholder="https://… (le même document, en lecture seule)" />
+                        <div class="form-text">
+                            Visible par tous les membres : proposé à ceux qui n'ont pas accès au lien principal.
+                        </div>
+                    </div>
                     <div class="mb-3" id="n-restrict-group">
                         <div class="form-check form-switch">
                             <input class="form-check-input" type="checkbox" role="switch" id="n-restricted" />
@@ -243,12 +257,21 @@
                         </div>
                         <div id="n-allowed-box" class="mt-2 d-none">
                             <p class="small text-body-secondary mb-2">
-                                Seules les personnes cochées (et le propriétaire du projet) verront ce lien.
-                                Les autres membres verront un cadenas, sans le lien. Vous y avez toujours accès.
+                                Seules les personnes cochées (et les administrateurs du projet) verront ce lien principal.
+                                Les autres membres verront un cadenas (ou le lien en lecture seule, s'il existe).
                             </p>
-                            <div id="n-allowed-list" class="vstack gap-1"></div>
-                            <div class="small fw-semibold mt-2">Rôles autorisés</div>
-                            <div id="n-allowed-roles" class="vstack gap-1"></div>
+                            <div id="n-inherit-group" class="form-check form-switch mb-2 d-none">
+                                <input class="form-check-input" type="checkbox" role="switch" id="n-inherit" />
+                                <label class="form-check-label" for="n-inherit">
+                                    Même accès que la branche <strong id="n-inherit-zone"></strong>
+                                    <span class="text-body-secondary">(suit ses changements)</span>
+                                </label>
+                            </div>
+                            <div id="n-custom-access">
+                                <div id="n-allowed-list" class="vstack gap-1"></div>
+                                <div class="small fw-semibold mt-2">Rôles autorisés</div>
+                                <div id="n-allowed-roles" class="vstack gap-1"></div>
+                            </div>
                         </div>
                     </div>
                     <div class="mb-3 d-none" id="n-edit-group">
@@ -264,7 +287,15 @@
                             <div class="small fw-semibold">Personnes</div>
                             <div id="n-edit-members" class="vstack gap-1 mb-2"></div>
                             <div class="small fw-semibold">Rôles</div>
-                            <div id="n-edit-roles" class="vstack gap-1"></div>
+                            <div id="n-edit-roles" class="vstack gap-1 mb-2"></div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="n-edit-apply" />
+                                <label class="form-check-label" for="n-edit-apply">
+                                    Appliquer aussi cet accès aux liens déjà présents dans cette branche
+                                    <span class="text-body-secondary">(ils deviennent restreints et suivent les changements de la branche ;
+                                    vous pourrez ensuite en ouvrir un à tous individuellement)</span>
+                                </label>
+                            </div>
                         </div>
                     </div>
                     <div class="mb-3">

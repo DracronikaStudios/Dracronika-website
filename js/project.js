@@ -44,6 +44,8 @@ let nodes = [];
 let index = new Map(); // parentId (ou null) -> enfants triés
 let role = "viewer";
 let canEdit = false;
+// Propriétaire ou administrateur du projet : gère les restrictions, les rôles et les droits par branche
+const isAdminRole = () => role === "owner" || role === "admin";
 let started = false;
 let fatal = false;
 let leaving = false;
@@ -137,7 +139,7 @@ async function start() {
             }
             project = snap.data();
             role = project.members?.[user.uid] ?? "viewer";
-            canEdit = role === "owner" || role === "editor";
+            canEdit = role === "owner" || role === "admin" || role === "editor";
 
             // Anciens projets : on complète la fiche du propriétaire (nom affiché dans la liste des membres).
             if (role === "owner" && !project.memberInfo?.[user.uid] && !healed) {
@@ -263,7 +265,7 @@ const roleName = (rid) => project?.roles?.[rid]?.name || "rôle supprimé";
 
 function hasAccess(n) {
     return (
-        role === "owner" ||
+        isAdminRole() ||
         (n.allowedUids || []).includes(user.uid) ||
         (n.allowedRoles || []).some((r) => myRoleIds().includes(r))
     );
@@ -328,7 +330,7 @@ function childZone(parentId) {
 
 function mayWriteZone(zone) {
     if (!zone) return canEdit;
-    if (role === "owner") return true;
+    if (isAdminRole()) return true;
     const g = byId.get(zone);
     if (!g) return false;
     return (g.editUids || []).includes(user.uid) || (g.editRoles || []).some((r) => myRoleIds().includes(r));
@@ -337,8 +339,8 @@ function mayWriteZone(zone) {
 function canManage(n) {
     return (
         mayWriteZone(n.guard ?? null) &&
-        (!n.restricted || role === "owner" || n.createdBy === user.uid) &&
-        (!n.editRestricted || role === "owner")
+        (!n.restricted || isAdminRole() || n.createdBy === user.uid) &&
+        (!n.editRestricted || isAdminRole())
     );
 }
 
@@ -436,6 +438,18 @@ function buildList(parentKey) {
     return ul;
 }
 
+// Petit lien « 👁 » vers la version en lecture seule, à côté du lien principal
+function appendViewLink(row, n) {
+    const view = safeUrl(n.viewUrl || "");
+    if (!view) return;
+    const a = el("a", "text-decoration-none", "👁");
+    a.href = view;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.title = "Ouvrir la version en lecture seule";
+    row.append(a);
+}
+
 function appendLinkContent(row, n) {
     if (!n.restricted) {
         // Lien visible de tous les membres (ou ancien lien créé avant les accès restreints)
@@ -447,6 +461,7 @@ function appendLinkContent(row, n) {
             a.target = "_blank";
             a.rel = "noopener noreferrer";
             row.append(a);
+            appendViewLink(row, n);
         } else {
             row.append(el("span", "text-break", n.label));
         }
@@ -457,13 +472,23 @@ function appendLinkContent(row, n) {
     const names = allowedNames(n);
     const title = "Accès restreint" + (names.length ? " : " + names.join(", ") : "");
 
-    row.append(el("span", "tree-toggle"), el("span", "tree-icon", url ? linkIcon(url) : "🔒"));
+    const viewOnly = !url ? safeUrl(n.viewUrl || "") : null;
+    row.append(el("span", "tree-toggle"), el("span", "tree-icon", url ? linkIcon(url) : viewOnly ? "👁" : "🔒"));
     if (url) {
         const a = el("a", "text-break", n.label);
         a.href = url;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         row.append(a);
+        appendViewLink(row, n);
+    } else if (viewOnly) {
+        // Pas d'accès au lien principal : on propose la version en lecture seule
+        const a = el("a", "text-break", n.label);
+        a.href = viewOnly;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.title = "Ouvrir en lecture seule";
+        row.append(a, el("span", "badge text-bg-secondary", "lecture seule"));
     } else {
         const span = el("span", "text-break text-body-secondary", n.label);
         span.title = "Vous n'avez pas accès à ce lien";
@@ -635,6 +660,10 @@ function linkState(n) {
     }
     const url = hasAccess(n) ? safeUrl(linkUrls.get(n.id) || "") : null;
     const names = allowedNames(n);
+    const viewOnly = !url ? safeUrl(n.viewUrl || "") : null;
+    if (viewOnly) {
+        return { url: viewOnly, locked: false, restricted: true, readOnly: true, title: "Lecture seule (accès restreint au lien principal)" };
+    }
     return {
         url,
         locked: !url,
@@ -651,7 +680,7 @@ function describeNode(n) {
     return {
         kind: "link",
         label: n.label,
-        icon: s.locked ? "🔒" : linkIcon(s.url || ""),
+        icon: s.locked ? "🔒" : s.readOnly ? "👁" : linkIcon(s.url || ""),
         title: s.restricted ? `${n.label} — ${s.title}` : n.label,
         locked: s.locked,
         href: s.url,
@@ -1041,7 +1070,7 @@ const NO_ROLES = "Aucun rôle défini : créez-en dans « Membres et partage ».
 
 function openNodeModal({ mode, type, parentId = null, node = null }) {
     const isLink = type === "link";
-    const canToggle = isLink && (mode === "create" || role === "owner" || node.createdBy === user.uid);
+    const canToggle = isLink && (mode === "create" || isAdminRole() || node.createdBy === user.uid);
     // Le créateur doit toujours rester dans la liste des personnes autorisées.
     const forcedUid = mode === "edit" ? node.createdBy || user.uid : user.uid;
     nodeState = { mode, type, node, forcedUid, canToggle };
@@ -1059,15 +1088,21 @@ function openNodeModal({ mode, type, parentId = null, node = null }) {
     $("btn-node-delete").classList.toggle("d-none", mode !== "edit");
 
     $("n-restrict-group").classList.toggle("d-none", !canToggle);
-    $("n-restricted").checked = !!node?.restricted;
+    $("n-view-url").value = node?.viewUrl ?? "";
+    $("n-view-group").classList.toggle("d-none", !isLink);
+    // Dans une branche à modification restreinte, un nouveau lien est restreint par défaut,
+    // avec le même accès que la branche.
+    const startZone = childZone(mode === "edit" ? node.parentId ?? null : parentId);
+    $("n-restricted").checked = mode === "edit" ? !!node.restricted : isLink && !!startZone;
+    $("n-inherit").checked = mode === "edit" ? !!node.accessInherited : true;
     $("n-allowed-box").classList.toggle("d-none", !$("n-restricted").checked);
     if (canToggle) {
         populateAllowed(node, forcedUid);
         fillChecklist($("n-allowed-roles"), roleItems(), new Set(node?.allowedRoles || []), NO_ROLES);
     }
 
-    // Droits de modification par branche : propriétaire uniquement
-    const showEdit = role === "owner" && type === "branch";
+    // Droits de modification par branche : propriétaire et administrateurs du projet
+    const showEdit = isAdminRole() && type === "branch";
     $("n-edit-group").classList.toggle("d-none", !showEdit);
     if (showEdit) {
         $("n-edit-restricted").checked = !!node?.editRestricted;
@@ -1086,8 +1121,62 @@ function openNodeModal({ mode, type, parentId = null, node = null }) {
     }
 
     populateParentSelect(mode === "edit" ? node.parentId ?? null : parentId, node?.id);
+    if (showEdit) $("n-edit-apply").checked = mode === "edit" && !node.editRestricted ? true : false;
+    refreshInheritUi();
     bootstrap.Modal.getOrCreateInstance($("modal-node")).show();
     setTimeout(() => $("n-label").focus(), 300);
+}
+
+// Branche à modification restreinte qui contient l'élément en cours d'édition (selon le « Placer dans » choisi)
+function currentZoneNode() {
+    const zoneId = childZone($("n-parent").value || null);
+    return zoneId ? byId.get(zoneId) ?? null : null;
+}
+
+// Interrupteur « même accès que la branche » : affiché seulement dans une branche à modification restreinte
+function refreshInheritUi() {
+    const zone = currentZoneNode();
+    const show = nodeState?.canToggle && nodeState.type === "link" && $("n-restricted").checked && !!zone;
+    $("n-inherit-group").classList.toggle("d-none", !show);
+    $("n-inherit-zone").textContent = zone ? `« ${zone.label} »` : "";
+    $("n-custom-access").classList.toggle("d-none", !!show && $("n-inherit").checked);
+}
+
+// Applique l'accès d'une branche à tous les liens qu'elle contient (propriétaire / administrateur)
+async function applyAccessToContent(branchId, uids, roles) {
+    const under = new Set();
+    const walk = (id) => {
+        for (const c of nodes.filter((x) => (x.parentId ?? null) === id)) {
+            under.add(c.id);
+            if (c.type === "branch") walk(c.id);
+        }
+    };
+    walk(branchId);
+
+    const ops = [];
+    for (const n of nodes) {
+        if (n.type !== "link" || !under.has(n.id)) continue;
+        if (n.restricted) {
+            ops.push((batch) => {
+                batch.update(nodeRef(n.id), { accessInherited: true, allowedUids: uids, allowedRoles: roles, updatedAt: serverTimestamp() });
+                batch.update(linkRef(n.id), { allowedUids: uids, allowedRoles: roles, updatedAt: serverTimestamp() });
+            });
+        } else if (safeUrl(n.url || "")) {
+            const url = safeUrl(n.url);
+            ops.push((batch) => {
+                batch.update(nodeRef(n.id), {
+                    restricted: true,
+                    url: "",
+                    accessInherited: true,
+                    allowedUids: uids,
+                    allowedRoles: roles,
+                    updatedAt: serverTimestamp(),
+                });
+                batch.set(linkRef(n.id), { url, allowedUids: uids, allowedRoles: roles, createdBy: user.uid, updatedAt: serverTimestamp() });
+            });
+        }
+    }
+    if (ops.length) await commitBatches(ops, 4);
 }
 
 function setupNodeModal() {
@@ -1100,7 +1189,10 @@ function setupNodeModal() {
 
     $("n-restricted").addEventListener("change", () => {
         $("n-allowed-box").classList.toggle("d-none", !$("n-restricted").checked);
+        refreshInheritUi();
     });
+    $("n-inherit").addEventListener("change", refreshInheritUi);
+    $("n-parent").addEventListener("change", refreshInheritUi);
     $("n-edit-restricted").addEventListener("change", () => {
         $("n-edit-box").classList.toggle("d-none", !$("n-edit-restricted").checked);
     });
@@ -1121,11 +1213,28 @@ function setupNodeModal() {
             if (!url) return fail("L'URL doit commencer par http:// ou https://");
         }
 
+        let viewUrl = "";
+        if (isLink) {
+            const typed = $("n-view-url").value.trim();
+            if (typed) {
+                viewUrl = safeUrl(typed);
+                if (!viewUrl) return fail("Le lien en lecture seule doit commencer par http:// ou https://");
+            }
+        }
+
         const wasRestricted = !!node?.restricted;
         const restricted = isLink && (canToggle ? $("n-restricted").checked : wasRestricted);
-        const allowed = restricted ? readAllowed(forcedUid) : [];
-        const allowedRoles = restricted && canToggle ? readChecklist($("n-allowed-roles")) : restricted ? node?.allowedRoles || [] : [];
-        const ownerBranch = role === "owner" && type === "branch";
+        const zoneNode = currentZoneNode();
+        const inherit = restricted && canToggle && !!zoneNode && $("n-inherit").checked;
+        const allowed = !restricted ? [] : inherit ? [...(zoneNode.editUids || [])] : readAllowed(forcedUid);
+        const allowedRoles = !restricted
+            ? []
+            : inherit
+              ? [...(zoneNode.editRoles || [])]
+              : canToggle
+                ? readChecklist($("n-allowed-roles"))
+                : node?.allowedRoles || [];
+        const ownerBranch = isAdminRole() && type === "branch";
         const editRestricted = ownerBranch ? $("n-edit-restricted").checked : false;
         const editUids = editRestricted ? readChecklist($("n-edit-members")) : [];
         const editRoles = editRestricted ? readChecklist($("n-edit-roles")) : [];
@@ -1154,9 +1263,11 @@ function setupNodeModal() {
                     createdAt: serverTimestamp(),
                     updatedAt: serverTimestamp(),
                 };
+                if (isLink && viewUrl) data.viewUrl = viewUrl;
                 if (restricted) {
                     data.allowedUids = allowed;
                     data.allowedRoles = allowedRoles;
+                    data.accessInherited = inherit;
                 }
                 if (editRestricted) {
                     data.editRestricted = true;
@@ -1187,6 +1298,7 @@ function setupNodeModal() {
                     }
                 }
                 if ((node.parentId ?? null) !== parentId) changes.order = nextOrder(parentId);
+                if (isLink) changes.viewUrl = viewUrl;
 
                 if (isLink) {
                     if (!wasRestricted && !restricted) {
@@ -1195,6 +1307,7 @@ function setupNodeModal() {
                         changes.url = "";
                         changes.allowedUids = allowed;
                         changes.allowedRoles = allowedRoles;
+                        changes.accessInherited = inherit;
                         batch.set(linkRef(node.id), {
                             url,
                             allowedUids: allowed,
@@ -1206,10 +1319,12 @@ function setupNodeModal() {
                         changes.url = url;
                         changes.allowedUids = deleteField();
                         changes.allowedRoles = deleteField();
+                        changes.accessInherited = false;
                         batch.delete(linkRef(node.id));
                     } else {
                         changes.allowedUids = allowed;
                         changes.allowedRoles = allowedRoles;
+                        changes.accessInherited = inherit;
                         batch.update(linkRef(node.id), {
                             url,
                             allowedUids: allowed,
@@ -1222,6 +1337,11 @@ function setupNodeModal() {
             }
 
             await batch.commit();
+
+            // Option « appliquer aux liens déjà présents » (branche à modification restreinte)
+            if (mode === "edit" && ownerBranch && editRestricted && $("n-edit-apply").checked) {
+                await applyAccessToContent(node.id, editUids, editRoles);
+            }
 
             if (parentId && collapsed.has(parentId)) {
                 collapsed.delete(parentId);
@@ -1309,7 +1429,7 @@ async function maintainTree() {
     const ops = [];
     const sig = [];
 
-    if (role === "owner") {
+    if (isAdminRole()) {
         const uids = new Set(project.memberUids || []);
         const roles = new Set(Object.keys(project.roles || {}));
         for (const n of nodes) {
@@ -1330,6 +1450,24 @@ async function maintainTree() {
         }
     }
 
+    // Liens « même accès que la branche » : alignés sur la liste de la branche qui les contient
+    if (isAdminRole()) {
+        const same = (a = [], b = []) => a.length === b.length && [...a].sort().join("|") === [...b].sort().join("|");
+        for (const n of nodes) {
+            if (n.type !== "link" || !n.restricted || !n.accessInherited) continue;
+            const zone = byId.get(n.guard ?? expectedGuard(n));
+            if (!zone?.editRestricted) continue;
+            const uids = zone.editUids || [];
+            const roles = zone.editRoles || [];
+            if (same(n.allowedUids, uids) && same(n.allowedRoles, roles)) continue;
+            sig.push(`i:${n.id}:${uids.join(",")}:${roles.join(",")}`);
+            ops.push((batch) => {
+                batch.update(nodeRef(n.id), { allowedUids: uids, allowedRoles: roles, updatedAt: serverTimestamp() });
+                batch.update(linkRef(n.id), { allowedUids: uids, allowedRoles: roles, updatedAt: serverTimestamp() });
+            });
+        }
+    }
+
     const wrong = nodes
         .filter((n) => (n.guard ?? null) !== expectedGuard(n))
         .sort((a, b) => depthOf(a) - depthOf(b));
@@ -1344,7 +1482,7 @@ async function maintainTree() {
     maintainSig = signature;
     try {
         // Petits paquets : les règles de sécurité consultent plusieurs documents par écriture.
-        await commitBatches(ops, 8);
+        await commitBatches(ops, 4);
     } catch (err) {
         console.warn("Entretien de l'arborescence impossible :", err.code || err.message);
     }

@@ -32,8 +32,13 @@ service cloud.firestore {
       return isMember(p) && p.members[request.auth.uid] == 'owner';
     }
 
+    // Administrateur du projet : le propriétaire, ou un membre au rôle « admin »
+    function isAdmin(p) {
+      return isMember(p) && p.members[request.auth.uid] in ['owner', 'admin'];
+    }
+
     function canEdit(p) {
-      return isMember(p) && p.members[request.auth.uid] in ['owner', 'editor'];
+      return isMember(p) && p.members[request.auth.uid] in ['owner', 'admin', 'editor'];
     }
 
     function validProject(p) {
@@ -71,7 +76,7 @@ service cloud.firestore {
     // Invitation valide (existante, non expirée, et réservée à ma boîte mail si elle l'est)
     function inviteOk(pid, token) {
       let inv = get(/databases/$(database)/documents/projects/$(pid)/invites/$(token)).data;
-      return inv.role in ['editor', 'viewer']
+      return inv.role in ['editor', 'viewer', 'admin']
         && (inv.get('expiresAt', null) == null || inv.expiresAt > request.time)
         && (inv.get('email', null) == null
             || (request.auth.token.email_verified == true
@@ -87,7 +92,11 @@ service cloud.firestore {
         && !isMember(old)
         && inviteOk(pid, tok)
         && nw.members[uid] == inv.role
-        && nw.diff(old).affectedKeys().hasOnly(['members', 'memberUids', 'memberInfo', 'updatedAt'])
+        && nw.diff(old).affectedKeys().hasOnly(['members', 'memberUids', 'memberInfo', 'memberRoles', 'updatedAt'])
+        // Rôles de projet prévus par l'invitation (facultatifs)
+        && (!nw.diff(old).affectedKeys().hasAny(['memberRoles'])
+            || (nw.memberRoles.diff(old.get('memberRoles', {})).affectedKeys().hasOnly([uid])
+                && nw.memberRoles[uid] == inv.get('projectRoles', [])))
         && nw.members.diff(old.members).affectedKeys().hasOnly([uid])
         && nw.memberUids.size() == old.memberUids.size() + 1
         && uid in nw.memberUids
@@ -125,6 +134,21 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedAt'])
         && request.resource.data.status in ['pending', 'approved', 'denied'];
       allow delete: if isSiteAdmin();
+    }
+
+    // ---------- Invitations directes (boîte de réception de chaque compte) ----------
+    // Un administrateur de projet dépose une invitation dans la boîte d'un compte ; la personne l'accepte (ou l'ignore) depuis le site.
+    match /inbox/{uid}/items/{pid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn()
+        && isAdmin(projectData(pid))
+        && request.resource.data.keys().hasOnly(['token', 'projectName', 'role', 'invitedBy', 'invitedByName', 'createdAt'])
+        && request.resource.data.token is string && request.resource.data.token.size() >= 20
+        && request.resource.data.projectName is string && request.resource.data.projectName.size() <= 100
+        && request.resource.data.role in ['editor', 'viewer', 'admin']
+        && request.resource.data.invitedBy == request.auth.uid
+        && request.resource.data.invitedByName is string && request.resource.data.invitedByName.size() <= 100
+        && request.resource.data.createdAt == request.time;
     }
 
     // ---------- Utilisateurs ----------
@@ -190,6 +214,12 @@ service cloud.firestore {
           && request.resource.data.members[resource.data.ownerUid] == 'owner'
           && validProject(request.resource.data))
         ||
+        // 1bis. Un administrateur du projet gère les rôles du projet et leur attribution
+        (isAdmin(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['roles', 'memberRoles', 'updatedAt'])
+          && validProject(request.resource.data))
+        ||
         // 2. Un éditeur ne modifie que les informations générales
         (canEdit(resource.data)
           && request.resource.data.diff(resource.data).affectedKeys()
@@ -229,7 +259,7 @@ service cloud.firestore {
       function mayWrite(p, g) {
         return g == null
           ? canEdit(p)
-          : (isOwner(p)
+          : (isAdmin(p)
               || (isMember(p)
                   && (request.auth.uid in get(nodePath(g)).data.get('editUids', [])
                       || myRoles(p).hasAny(get(nodePath(g)).data.get('editRoles', [])))));
@@ -240,14 +270,19 @@ service cloud.firestore {
       match /invites/{iid} {
         // On ne peut lire une invitation que si on en connaît le jeton ; seul le propriétaire peut les lister.
         allow get: if signedIn();
-        allow list: if isOwner(projectData(pid));
-        allow create: if isOwner(projectData(pid))
+        allow list: if isAdmin(projectData(pid));
+        allow create: if isAdmin(projectData(pid))
           && iid.size() >= 20
-          && request.resource.data.role in ['editor', 'viewer']
+          && (request.resource.data.role in ['editor', 'viewer']
+              || (request.resource.data.role == 'admin' && isOwner(projectData(pid))))
+          && request.resource.data.get('projectRoles', []) is list
+          && request.resource.data.get('projectRoles', []).size() <= 20
+          && request.resource.data.get('projectRoles', []).toSet()
+               .difference(projectData(pid).get('roles', {}).keys().toSet()).size() == 0
           && (request.resource.data.get('email', null) == null
               || request.resource.data.email is string)
           && request.resource.data.createdBy == request.auth.uid;
-        allow delete: if isOwner(projectData(pid));
+        allow delete: if isAdmin(projectData(pid));
       }
 
       // ---------- Preuve d'invitation présentée au moment de rejoindre ----------
@@ -256,7 +291,7 @@ service cloud.firestore {
           && request.auth.uid == uid
           && request.resource.data.keys().hasOnly(['token', 'createdAt'])
           && inviteOk(pid, request.resource.data.token);
-        allow read, delete: if isOwner(projectData(pid));
+        allow read, delete: if isAdmin(projectData(pid));
       }
 
       // ---------- Fichiers du serveur Discord du projet (indexés par le bot) ----------
@@ -266,7 +301,7 @@ service cloud.firestore {
           && projectData(pid).get('discordGuildId', '')
              in get(/databases/$(database)/documents/discordAccess/$(request.auth.uid)).data.guilds;
         allow write: if false;
-        allow delete: if isOwner(projectData(pid));
+        allow delete: if isAdmin(projectData(pid));
       }
 
       // ---------- Arborescence : structure (visible de tous les membres) ----------
@@ -280,6 +315,10 @@ service cloud.firestore {
             && (!('url' in n)
                 || (n.url is string && n.url.size() <= 500
                     && (n.url == '' || n.url.matches('https?://.*'))))
+            && (!('viewUrl' in n)
+                || (n.type == 'link' && n.viewUrl is string && n.viewUrl.size() <= 500
+                    && (n.viewUrl == '' || n.viewUrl.matches('https?://.*'))))
+            && n.get('accessInherited', false) is bool
             && (n.parentId == null || n.parentId is string)
             && n.order is number
             && n.get('restricted', false) is bool
@@ -310,7 +349,7 @@ service cloud.firestore {
             && n.get('createdBy', '') == request.auth.uid
             && n.get('guard', null) == g
             && mayWrite(p, g)
-            && (isOwner(p)
+            && (isAdmin(p)
                 || (!n.get('editRestricted', false) && !('editUids' in n) && !('editRoles' in n)));
         }
 
@@ -321,7 +360,7 @@ service cloud.firestore {
             && n.type == old.type
             && (
               // A. Le propriétaire modifie tout
-              isOwner(p)
+              isAdmin(p)
               ||
               // B. Réordonner : seul l'ordre change
               (changed.hasOnly(['order', 'updatedAt']) && mayWrite(p, old.get('guard', null)))
@@ -353,9 +392,9 @@ service cloud.firestore {
         // une branche à modification restreinte, que par le propriétaire.
         allow delete: if mayWrite(projectData(pid), resource.data.get('guard', null))
           && (!resource.data.get('restricted', false)
-              || isOwner(projectData(pid))
+              || isAdmin(projectData(pid))
               || resource.data.get('createdBy', '') == request.auth.uid)
-          && (!resource.data.get('editRestricted', false) || isOwner(projectData(pid)));
+          && (!resource.data.get('editRestricted', false) || isAdmin(projectData(pid)));
       }
 
       // ---------- Arborescence : URL secrète des liens restreints ----------
@@ -386,7 +425,7 @@ service cloud.firestore {
 
         // Lisible uniquement par les personnes choisies (nommément ou par rôle) et le propriétaire
         allow read: if isMember(projectData(pid))
-          && (isOwner(projectData(pid))
+          && (isAdmin(projectData(pid))
               || request.auth.uid in resource.data.allowedUids
               || myRoles(projectData(pid)).hasAny(resource.data.get('allowedRoles', [])));
 
@@ -397,12 +436,12 @@ service cloud.firestore {
         allow update: if validLink(request.resource.data, projectData(pid))
           && mayWrite(projectData(pid), nodeGuardAfter(pid, nid))
           && request.resource.data.createdBy == resource.data.createdBy
-          && (isOwner(projectData(pid))
+          && (isAdmin(projectData(pid))
               || resource.data.createdBy == request.auth.uid
               || nodeCreator(pid, nid));
 
         allow delete: if mayWrite(projectData(pid), nodeGuard(pid, nid))
-          && (isOwner(projectData(pid))
+          && (isAdmin(projectData(pid))
               || resource.data.createdBy == request.auth.uid
               || nodeCreator(pid, nid));
       }

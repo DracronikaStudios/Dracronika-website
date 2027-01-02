@@ -18,9 +18,10 @@ export function el(tag, className, text) {
     return node;
 }
 
-export const ROLE_LABELS = { owner: "Propriétaire", editor: "Éditeur", viewer: "Lecteur" };
+export const ROLE_LABELS = { owner: "Propriétaire", admin: "Administrateur", editor: "Éditeur", viewer: "Lecteur" };
 export const ROLE_BADGES = {
     owner: "text-bg-warning",
+    admin: "text-bg-danger",
     editor: "text-bg-info",
     viewer: "text-bg-secondary",
 };

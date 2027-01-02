@@ -4,6 +4,7 @@ import {
     onAuthStateChanged,
     signOut,
     doc,
+    deleteDoc,
     writeBatch,
     serverTimestamp,
 } from "./firebase.js";
@@ -115,13 +116,20 @@ async function start(user) {
                 createdAt: serverTimestamp(),
             });
             // 2. On s'ajoute au projet avec le rôle prévu par l'invitation
-            batch.update(projectRef, {
+            const changes = {
                 [`members.${user.uid}`]: invite.role,
                 [`memberInfo.${user.uid}`]: userInfo(user),
                 memberUids: arrayUnion(user.uid),
                 updatedAt: serverTimestamp(),
-            });
+            };
+            // Rôles du projet prévus par l'invitation (Artiste, Musicien…)
+            if (Array.isArray(invite.projectRoles) && invite.projectRoles.length) {
+                changes[`memberRoles.${user.uid}`] = invite.projectRoles;
+            }
+            batch.update(projectRef, changes);
             await batch.commit();
+            // L'invitation directe éventuelle n'a plus lieu d'être dans ma boîte de réception
+            await deleteDoc(doc(db, "inbox", user.uid, "items", projectId)).catch(() => {});
             location.replace("project.html?id=" + encodeURIComponent(projectId));
         } catch (err) {
             btn.disabled = false;

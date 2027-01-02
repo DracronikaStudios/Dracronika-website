@@ -14,7 +14,7 @@ import {
     where,
     serverTimestamp,
 } from "./firebase.js";
-import { commitBatches, userInfo, normalizeDiscordInvite } from "./tools.js";
+import { commitBatches, userInfo, normalizeDiscordInvite, el } from "./tools.js";
 import { startSession } from "./session.js";
 
 const $ = (id) => document.getElementById(id);
@@ -57,14 +57,16 @@ function el(tag, className, text) {
     return node;
 }
 
-const ROLE_LABELS = { owner: "Propriétaire", editor: "Éditeur", viewer: "Lecteur" };
-const ROLE_BADGES = { owner: "text-bg-warning", editor: "text-bg-info", viewer: "text-bg-secondary" };
+const ROLE_LABELS = { owner: "Propriétaire", admin: "Administrateur", editor: "Éditeur", viewer: "Lecteur" };
+const ROLE_BADGES = { owner: "text-bg-warning", admin: "text-bg-danger", editor: "text-bg-info", viewer: "text-bg-secondary" };
 
 async function start(user) {
     // Accès autorisé ? + affichage de l'utilisateur (pseudo, avatar) dans la barre de navigation
     const session = await startSession(user);
     if (!session) return;
     $("btn-logout").addEventListener("click", () => signOut(auth));
+
+    loadInvitations(user);
 
     // Fiche utilisateur (servira à afficher les noms des membres d'un projet partagé)
     try {
@@ -202,5 +204,40 @@ function render(snap, user) {
         card.append(body);
         col.append(card);
         projectsEl.append(col);
+    }
+}
+
+// Invitations déposées dans ma boîte par un administrateur de projet : un clic pour rejoindre
+async function loadInvitations(user) {
+    const box = $("invitations");
+    try {
+        const snap = await getDocs(collection(db, "inbox", user.uid, "items"));
+        box.replaceChildren();
+        box.classList.toggle("d-none", snap.empty);
+        if (snap.empty) return;
+        box.append(el("h2", "h6 mb-2", "Invitations à rejoindre un projet"));
+        for (const d of snap.docs) {
+            const inv = d.data();
+            const row = el("div", "alert alert-info d-flex align-items-center gap-2 flex-wrap mb-2");
+            row.append(
+                el(
+                    "span",
+                    "me-auto",
+                    `${inv.invitedByName || "Quelqu'un"} vous invite à rejoindre « ${inv.projectName} » (${ROLE_LABELS[inv.role] || inv.role}).`
+                )
+            );
+            const accept = el("a", "btn btn-primary btn-sm", "Rejoindre");
+            accept.href = `join.html?p=${encodeURIComponent(d.id)}&t=${encodeURIComponent(inv.token)}`;
+            const ignore = el("button", "btn btn-outline-secondary btn-sm", "Ignorer");
+            ignore.type = "button";
+            ignore.addEventListener("click", async () => {
+                await deleteDoc(d.ref).catch(() => {});
+                loadInvitations(user);
+            });
+            row.append(accept, ignore);
+            box.append(row);
+        }
+    } catch (err) {
+        console.warn("Invitations illisibles :", err.message);
     }
 }
